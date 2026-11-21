@@ -63,6 +63,12 @@ function truncateToolResultToChars(
     const isText = (block: unknown): block is { type: "text"; text: string } =>
       isToolResultTextBlock(block) && block.type === "text";
     const imageCount = content.filter(isImage).length;
+    const sourceTextLength = content.reduce<number>(
+      (sum, block) => sum + (isText(block) ? block.text.length : 0),
+      0,
+    );
+    // The guard bounds text with the default omission notice.
+    const fullOmissionNoticeLength = formatOmittedCharsNotice(sourceTextLength).length;
     const projectContent = (retainedContent: unknown[], noticeText?: string) => {
       const notice = noticeText ? [{ type: "text", text: noticeText }] : [];
       const reservedChars = estimateMessageChars(msg, [
@@ -97,12 +103,20 @@ function truncateToolResultToChars(
           ? formatImageOmissionNotice(imageCount, retainedImages)
           : undefined,
       );
+      // A compacted result has one notice. It must contain source text beyond
+      // that notice, not just a nonempty (possibly clipped) omission marker.
       if (
-        !compactedText &&
-        retainedContent.some((block, index) => {
-          const projectedBlock = boundedContent[index];
-          return isText(block) && block.text && (!isText(projectedBlock) || !projectedBlock.text);
-        })
+        compactedText
+          ? boundedContent.reduce<number>(
+              (sum, block) => sum + (isText(block) ? block.text.length : 0),
+              0,
+            ) <= fullOmissionNoticeLength
+          : retainedContent.some((block, index) => {
+              const projectedBlock = boundedContent[index];
+              return (
+                isText(block) && block.text && (!isText(projectedBlock) || !projectedBlock.text)
+              );
+            })
       ) {
         continue;
       }
