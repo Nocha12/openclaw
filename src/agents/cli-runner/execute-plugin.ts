@@ -31,6 +31,7 @@ import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabi
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
+import { registerCliLiveRunForTurn } from "./cli-live-run.js";
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
@@ -402,6 +403,7 @@ export async function executePluginOwnedProcess(params: {
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
   try {
+    registerCliLiveRunForTurn(run, signal, () => messageInjection?.isAvailable() === true);
     const requestToolPermission = createPluginToolPermissionHandler({
       context: params.context,
       abortSignal: signal,
