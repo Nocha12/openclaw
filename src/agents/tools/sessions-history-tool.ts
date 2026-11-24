@@ -28,6 +28,7 @@ import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-ke
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
+import { getCliLiveProgressForSession } from "../cli-runner/cli-live-run.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
 import {
@@ -110,6 +111,7 @@ const SessionsHistoryOutputSchema = Type.Union([
       hasMore: Type.Optional(Type.Boolean()),
       totalMessages: Type.Optional(Type.Number()),
       windowReset: Type.Optional(Type.Boolean()),
+      liveProgress: Type.Optional(Type.Unknown()),
       // Writer UI controls are not part of the model-facing history contract.
       pendingInputs: Type.Optional(
         Type.Object(
@@ -146,7 +148,7 @@ type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs"> &
   Pick<
     ChatHistoryResponsePage,
     "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
-  > & { offset?: number; windowReset?: boolean };
+  > & { offset?: number; windowReset?: boolean; sessionId?: string };
 
 function sanitizeHistoryMessage(
   message: unknown,
@@ -487,6 +489,18 @@ export function createSessionsHistoryTool(opts?: {
               },
             });
             windowReset ||= page.windowReset === true;
+            // Fork: live CLI progress for the incarnation this caller may read.
+            const progressSessionId = sessionId ?? page.sessionId ?? access.expectedSessionId;
+            const liveProgress =
+              progressSessionId &&
+              (!access.expectedSessionId || progressSessionId === access.expectedSessionId) &&
+              (!page.sessionId || progressSessionId === page.sessionId)
+                ? getCliLiveProgressForSession({
+                    agentId: targetAgentId,
+                    sessionKey: resolvedKey,
+                    sessionId: progressSessionId,
+                  })
+                : undefined;
             if (page.windowReset && readOffset !== undefined) {
               readOffset = page.offset ?? 0;
             }
@@ -522,6 +536,7 @@ export function createSessionsHistoryTool(opts?: {
               bytes: 0,
               ...(windowReset ? { windowReset: true } : {}),
               ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
+              ...(liveProgress ? { liveProgress } : {}),
               ...(opts?.sessionLinkBase
                 ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
                 : {}),
