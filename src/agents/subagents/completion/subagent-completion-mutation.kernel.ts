@@ -17,7 +17,7 @@ import {
   completeRequesterSettleWakeState,
   transitionRequesterSettleWakeState,
   ensureDeliveryState,
-  clearSubagentPendingDelivery,
+  markSubagentDelivered,
   recordRequesterDelivery,
 } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
@@ -116,17 +116,6 @@ function ownsRetiredCancellation(
   );
 }
 
-function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
-  Object.assign(ensureDeliveryState(subagent), {
-    status: "delivered",
-    disposition: "delivered",
-    deliveredAt,
-    announcedAt: deliveredAt,
-    lastDropReason: undefined,
-  });
-  clearSubagentPendingDelivery(subagent);
-}
-
 /** The store appended the child's status to requester history; settle the owed delivery. */
 function prepareHistorySettledCompletion(
   expected: SubagentRunRecord,
@@ -143,7 +132,7 @@ function prepareHistorySettledCompletion(
   ) {
     return undefined;
   }
-  markDelivered(subagent, now);
+  markSubagentDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
   return { subagent };
@@ -256,7 +245,7 @@ function mutateRequesterBatch(
         subagent.delivery?.status ?? "pending",
       )
     ) {
-      markDelivered(
+      markSubagentDelivered(
         subagent,
         (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
       );
