@@ -455,6 +455,23 @@ export async function runAcpHarnessAttempt(params: {
         activeAttachment,
       );
     }
+    if (handle && (timedOut || signal.aborted || cancelled)) {
+      const evictReason = timedOut
+        ? "turn-timeout"
+        : cancelled
+          ? "turn-cancelled"
+          : "turn-aborted";
+      await Promise.race([
+        runtime
+          .close({
+            handle,
+            reason: evictReason,
+            discardPersistentState: true,
+          })
+          .catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 8_000)),
+      ]);
+    }
   }
   return {
     terminal: timedOut
