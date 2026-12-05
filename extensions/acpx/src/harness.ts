@@ -232,6 +232,7 @@ export function createAcpAgentHarness(params: {
             id: model.modelId,
             name: model.name,
             nativeRuntime: id,
+            ...(params.agent === "antigravity" ? { input: ["text", "image"] as ("text" | "image")[] } : {}),
           })),
           outcomes: [{ provider: id, status: "ready" as const }],
         };
