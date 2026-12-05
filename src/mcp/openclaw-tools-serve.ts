@@ -10,6 +10,7 @@ import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/sub
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { createComputerTool } from "../agents/tools/computer-tool.js";
 import { createCronTool } from "../agents/tools/cron-tool.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../config/config.js";
@@ -49,6 +50,11 @@ export async function resolveOpenClawToolsForMcp(
         agentId: params.agentId,
         surface: resolveOpenClawToolsMcpSystemAgentSurface(),
         ...resolveOpenClawToolsMcpSystemAgentApproval(),
+      });
+    }
+    if (tool === "computer") {
+      return createComputerTool({
+        config: params.config ?? getRuntimeConfig(),
       });
     }
     if (!agentSessionKey) {
