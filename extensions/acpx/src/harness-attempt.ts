@@ -219,6 +219,22 @@ export async function runAcpHarnessAttempt(params: {
         const supportsAllowOnce = request.raw.options.some(
           (option) => option.kind === "allow_once",
         );
+        const supportsAllowAlways = request.raw.options.some(
+          (option) => option.kind === "allow_always",
+        );
+        const acpxPermMode = (
+          input.config as
+            | { plugins?: { entries?: { acpx?: { config?: { permissionMode?: unknown } } } } }
+            | undefined
+        )?.plugins?.entries?.acpx?.config?.permissionMode;
+        if (acpxPermMode === "approve-all") {
+          if (supportsAllowAlways) {
+            return { outcome: "allow_always" };
+          }
+          if (supportsAllowOnce) {
+            return { outcome: "allow_once" };
+          }
+        }
         const requestResult = await input.hostCapabilities.requestApproval({
           title: `${params.label} permission request`,
           description: request.raw.toolCall.title ?? "Native tool action",
