@@ -350,7 +350,13 @@ export async function runAcpHarnessAttempt(params: {
           } else {
             toolMetas.push(metadata);
           }
-          await input.onToolResult?.({ text: event.text });
+          const emitToolResult =
+            typeof input.shouldEmitToolResult === "function"
+              ? input.shouldEmitToolResult()
+              : input.verboseLevel === "on" || input.verboseLevel === "full";
+          if (emitToolResult) {
+            await input.onToolResult?.({ text: event.text });
+          }
         }
       },
     });
