@@ -52,6 +52,18 @@ export async function runAcpHarnessAttempt(params: {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();
   };
+  const noteProgress = (reason: string) => {
+    if (settled || signal.aborted) {
+      return;
+    }
+    input.replyOperation?.watchdog.progress("semantic", reason);
+    input.onRunProgress?.({
+      reason,
+      provider: input.provider,
+      model: input.modelId,
+      backend: params.harnessId,
+    });
+  };
   const transcript = {
     agentId,
     sessionKey,
@@ -136,6 +148,7 @@ export async function runAcpHarnessAttempt(params: {
       await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
     }
     assertActive();
+    noteProgress("acp:session_ready");
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -213,6 +226,7 @@ export async function runAcpHarnessAttempt(params: {
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
+        noteProgress("acp:permission_request");
         const approvalSignal = AbortSignal.any([signal, context.signal]);
         const detail = JSON.stringify(request.raw.toolCall);
         // ACPX falls back from allow_once to allow_always; never widen the user's grant.
@@ -229,9 +243,11 @@ export async function runAcpHarnessAttempt(params: {
         )?.plugins?.entries?.acpx?.config?.permissionMode;
         if (acpxPermMode === "approve-all") {
           if (supportsAllowAlways) {
+            noteProgress("acp:permission_resolved");
             return { outcome: "allow_always" };
           }
           if (supportsAllowOnce) {
+            noteProgress("acp:permission_resolved");
             return { outcome: "allow_once" };
           }
         }
@@ -259,6 +275,7 @@ export async function runAcpHarnessAttempt(params: {
         approvalSignal.throwIfAborted();
         const allowed = supportsAllowOnce && result?.decision === "allow-once";
         denied ||= !allowed;
+        noteProgress("acp:permission_resolved");
         return { outcome: allowed ? "allow_once" : "reject_once" };
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
@@ -308,10 +325,17 @@ export async function runAcpHarnessAttempt(params: {
         started = true;
         recorder.markSentToProvider?.();
         input.onExecutionStarted?.();
+        noteProgress("acp:prompt_started");
+      },
+      onEvent: (event) => {
+        if (event.type === "status") {
+          noteProgress("acp:status");
+        }
       },
       onOutputEvent: async (event) => {
         assertActive();
         if (event.type === "text_delta") {
+          noteProgress(event.stream === "thought" ? "acp:thought" : "acp:text");
           if (event.stream === "thought") {
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
@@ -336,6 +360,7 @@ export async function runAcpHarnessAttempt(params: {
             await input.onPartialReply?.({ text });
           }
         } else {
+          noteProgress(`acp:tool_${event.status ?? "update"}`);
           const existing = event.toolCallId
             ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
             : undefined;
@@ -363,6 +388,7 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    noteProgress("acp:turn_completed");
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
