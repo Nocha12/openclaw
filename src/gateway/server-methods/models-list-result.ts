@@ -293,6 +293,7 @@ export async function prepareModelsListResult({
       metadataSnapshot,
       catalog,
       provider: params.params.provider,
+      allowUnknownProvider: params.params.preparedOnly === true,
     });
     const decisionModels = availableDecisionModels.filter(matchesProvider);
     const publicProviderOutcomes = projectProviderCatalogOutcomes(providerOutcomes);

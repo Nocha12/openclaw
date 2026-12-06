@@ -117,6 +117,7 @@ export function createModelsListProviderFilter(params: {
   metadataSnapshot: PluginMetadataSnapshot;
   catalog: readonly { provider: string }[];
   provider?: string;
+  allowUnknownProvider?: boolean;
 }) {
   const { config, metadataSnapshot, catalog } = params;
   const normalizeProvider = createPreparedModelCatalogProviderNormalizer(metadataSnapshot, config);
@@ -136,7 +137,7 @@ export function createModelsListProviderFilter(params: {
         ...catalog.map((entry) => entry.provider),
       ].map(normalizeProvider),
     );
-    if (!knownProviders.has(providerFilter)) {
+    if (!knownProviders.has(providerFilter) && !params.allowUnknownProvider) {
       throw new UnknownModelCatalogProviderError(
         `Unknown model catalog provider ${JSON.stringify(params.provider)}. Run openclaw models list --all to list models and their provider IDs.`,
       );
