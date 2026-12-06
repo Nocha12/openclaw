@@ -163,6 +163,28 @@ export async function runAcpHarnessAttempt(params: {
       await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
     }
     assertActive();
+    if (params.agent === "antigravity" && typeof runtime.setConfigOption === "function") {
+      const modelKey = `${input.provider}/${input.modelId}`;
+      const modelEntry = input.config?.agents?.defaults?.models?.[modelKey];
+      const configuredThinking = (modelEntry?.params as Record<string, unknown> | undefined)
+        ?.thinking;
+      if (typeof configuredThinking === "string" && configuredThinking.trim()) {
+        const raw = configuredThinking.trim().toLowerCase();
+        const normalizedThinking = raw === "extra_high" ? "xhigh" : raw;
+        try {
+          await runtime.setConfigOption({
+            handle,
+            key: "thinking_level",
+            value: normalizedThinking,
+            signal,
+            assertActive,
+          });
+        } catch {
+          // Ignore unsupported thinking_level options on older harness versions.
+        }
+      }
+    }
+    assertActive();
     noteProgress("acp:session_ready");
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
