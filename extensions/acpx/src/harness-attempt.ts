@@ -23,6 +23,14 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
+const acpIdleEvictTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const PERSISTENT_CHAT_SESSION_RE =
+  /^agent:[^:]+:(main|telegram:[^:]+:direct:[^:]+|whatsapp:[^:]+:direct:[^:]+)$/;
+const ACP_IDLE_EVICT_MS = 30 * 60 * 1000;
+const ACP_BLOAT_ROTATE_TOKENS = 8_000_000;
+const ACP_BLOAT_ROTATE_REQUESTS = 60;
+const ACP_IDLE_DISCARD_TOKENS = 3_000_000;
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -106,6 +114,8 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cumulativeTokens = 0;
+  let requestCount = 0;
   assertActive();
   try {
     activeAttachment = setActiveEmbeddedRun(
@@ -140,6 +150,11 @@ export async function runAcpHarnessAttempt(params: {
       cwd: input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
+    const existingIdleTimer = acpIdleEvictTimers.get(target.sessionKey);
+    if (existingIdleTimer) {
+      clearTimeout(existingIdleTimer);
+      acpIdleEvictTimers.delete(target.sessionKey);
+    }
     handle = await runtime.ensureSession(target);
     assertActive();
     const status = await runtime.getStatus({ handle });
@@ -395,7 +410,14 @@ export async function runAcpHarnessAttempt(params: {
     } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    const postStatus = await runtime.getStatus({ handle });
+    const perRequestUsage = postStatus.usage?.perRequest;
+    const usage = perRequestUsage?.[requestId];
+    if (perRequestUsage) {
+      const entriesList = Object.values(perRequestUsage);
+      requestCount = entriesList.length;
+      cumulativeTokens = entriesList.reduce((sum, entry) => sum + (entry?.totalTokens ?? 0), 0);
+    }
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -454,6 +476,56 @@ export async function runAcpHarnessAttempt(params: {
         undefined,
         activeAttachment,
       );
+    }
+    if (handle && typeof runtime.close === "function") {
+      const isPersistentChat = PERSISTENT_CHAT_SESSION_RE.test(sessionKey);
+      const isBloated =
+        isPersistentChat &&
+        !timedOut &&
+        !signal.aborted &&
+        !cancelled &&
+        (cumulativeTokens >= ACP_BLOAT_ROTATE_TOKENS || requestCount >= ACP_BLOAT_ROTATE_REQUESTS);
+      if (timedOut || signal.aborted || cancelled || !isPersistentChat || isBloated) {
+        const evictReason = timedOut
+          ? "turn-timeout"
+          : cancelled
+            ? "turn-cancelled"
+            : signal.aborted
+              ? "turn-aborted"
+              : isBloated
+                ? "bloat-rotate"
+                : "ephemeral-turn-done";
+        await Promise.race([
+          runtime
+            .close({
+              handle,
+              reason: evictReason,
+              discardPersistentState: true,
+            })
+            .catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+        ]);
+      } else {
+        const hKey = handle.sessionKey || `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+        const prev = acpIdleEvictTimers.get(hKey);
+        if (prev) {
+          clearTimeout(prev);
+        }
+        const discardOnIdle = cumulativeTokens >= ACP_IDLE_DISCARD_TOKENS;
+        const idleHandle = handle;
+        const idleTimer = setTimeout(() => {
+          acpIdleEvictTimers.delete(hKey);
+          void runtime
+            .close({
+              handle: idleHandle,
+              reason: discardOnIdle ? "idle-rotate-30m" : "idle-evict-30m",
+              discardPersistentState: discardOnIdle,
+            })
+            .catch(() => {});
+        }, ACP_IDLE_EVICT_MS);
+        idleTimer.unref?.();
+        acpIdleEvictTimers.set(hKey, idleTimer);
+      }
     }
   }
   return {
