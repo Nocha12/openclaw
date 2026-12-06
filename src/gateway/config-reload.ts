@@ -656,7 +656,7 @@ export function startGatewayConfigReloader(
     // Install record changes beyond timestamps cannot be proven by a config diff.
     const owesInstallChange =
       planOptions.forceChangedPaths.length > 0 ||
-      pluginInstallRecordChangedPaths.some((path) => !planOptions.noopPaths.includes(path));
+      installPaths.some((path) => !planOptions.noopPaths.includes(path));
     if (
       plan.restartGateway &&
       restartBaseline &&
