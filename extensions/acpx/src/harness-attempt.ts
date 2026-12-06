@@ -176,8 +176,6 @@ export async function runAcpHarnessAttempt(params: {
             handle,
             key: "thinking_level",
             value: normalizedThinking,
-            signal,
-            assertActive,
           });
         } catch {
           // Ignore unsupported thinking_level options on older harness versions.

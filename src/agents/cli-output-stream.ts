@@ -761,7 +761,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasToolActivityAfterBudget() {
       return budget.sawToolActivity;
     },
-    getOutput: () => {
+    getOutput(): (CliOutput & { partialOutputRejected?: true }) | null {
       const errorText = currentErrorText();
       if (errorText) {
         return {
