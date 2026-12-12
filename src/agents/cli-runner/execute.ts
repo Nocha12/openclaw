@@ -45,7 +45,11 @@ import {
   getCliMessagingDeliveryEvidence,
 } from "./delivery-evidence.js";
 import { createCliEventHandlers } from "./execute-events.js";
-import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
+import {
+  NODE_CLAUDE_FORWARD_ENV_KEYS,
+  resolveNodeClaudeAuthEnv,
+  resolveNodeClaudeClearEnv,
+} from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -428,9 +432,11 @@ export async function executePreparedCliRun(
       const nodeRuntimeClearEnv = nodePlacement
         ? [...NODE_CLAUDE_FORWARD_ENV_KEYS].filter((key) => backend.clearEnv?.includes(key))
         : [];
-      const nodeClearEnv = [
-        ...new Set([...(selectedClaudeClearEnv ?? []), ...nodeRuntimeClearEnv]),
-      ];
+      // Thinking-budget overrides are not part of the node contract, so a paired
+      // node keeps its own values for them; credential and routing keys stay cleared.
+      const nodeClearEnv = nodePlacement
+        ? resolveNodeClaudeClearEnv([...(selectedClaudeClearEnv ?? []), ...nodeRuntimeClearEnv])
+        : [];
 
       let executionCommand = backend.command;
       let executionArgv0: string | undefined;
