@@ -32,7 +32,7 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { diffConfigPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
@@ -46,7 +46,11 @@ import {
   transferCandidateApplications,
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
-import { isNoopGatewayReloadPlan, type GatewayReloadPlan } from "./config-reload-plan.js";
+import {
+  listConfigReloadRefinementPrefixes,
+  isNoopGatewayReloadPlan,
+  type GatewayReloadPlan,
+} from "./config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "./config-reload-settings.js";
 import { refreshConfigReloadSkills } from "./config-reload-skills.js";
 import { appendExternalConfigReloadAudit } from "./config-reload-source-audit.js";
@@ -87,6 +91,20 @@ export function startGatewayConfigReloader(
   const initialSourceConfig = opts.initialCompareConfig ?? opts.initialConfig;
   let currentConfig = opts.initialConfig;
   let currentCompareConfig = initialSourceConfig;
+  // Runtime baseline from before the outstanding restart was accepted. Accepted
+  // restart candidates replace the comparison baseline without being applied.
+  // A hot commit while the restart waits moves the runtime off this baseline, so
+  // the restart is then kept rather than cancelled. A restart owed for reasons a
+  // config diff cannot prove (writer intent or plugin install records)
+  // pins the baseline so a later revert never cancels it.
+  let restartBaseline:
+    | {
+        config: OpenClawConfig;
+        compareConfig: OpenClawConfig;
+        hotCommitted?: boolean;
+        pinned?: boolean;
+      }
+    | undefined;
   let currentSourceConfig = initialSourceConfig;
   let currentRawHash = opts.initialSnapshotRawHash;
   let lastObservedRawHash = opts.initialSnapshotRawHash;
@@ -413,7 +431,7 @@ export function startGatewayConfigReloader(
       nextPluginInstallRecords = currentPluginInstallRecords;
     }
     await checkpoint();
-    const { changedPaths, buildPlan } = resolveConfigReloadDelta(
+    const { changedPaths, buildPlan, owesInstallChange } = resolveConfigReloadDelta(
       target,
       currentConfig,
       currentCompareConfig,
@@ -566,7 +584,7 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(candidate, "failed");
       return completeApplication();
     }
-    const plan = await buildPlan(pluginLifecycle);
+    let plan = await buildPlan(pluginLifecycle);
     await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       opts.log.info("config reload disabled (gateway.reload.mode=off)");
@@ -578,15 +596,60 @@ export function startGatewayConfigReloader(
       plan.restartGateway = true;
       plan.restartReasons.push(followUp.reason);
     }
+    if (!opts.hasOutstandingGatewayRestart?.()) {
+      restartBaseline = undefined;
+    }
+    if (
+      plan.restartGateway &&
+      restartBaseline &&
+      !restartBaseline.hotCommitted &&
+      !restartBaseline.pinned &&
+      !followUp.requiresRestart &&
+      !owesInstallChange
+    ) {
+      // The runtime still runs exactly the baseline, so diff the candidate against it.
+      // Hot paths of the accepted restart candidate were never applied either.
+      const runningPlan = await resolveConfigReloadDelta(
+        {
+          ...target,
+          configPaths: diffGatewayConfigPaths(
+            restartBaseline.compareConfig,
+            nextCompareConfig,
+            listConfigReloadRefinementPrefixes(),
+          ),
+        },
+        restartBaseline.config,
+        restartBaseline.compareConfig,
+        currentPluginInstallRecords,
+        nextPluginInstallRecords,
+      ).buildPlan(pluginLifecycle);
+      await checkpoint();
+      if (!runningPlan.restartGateway && opts.cancelOutstandingGatewayRestart?.()) {
+        opts.log.info(
+          `config restart paths (${plan.restartReasons.join(", ")}) returned to the running Gateway values; cancelled deferred restart`,
+        );
+        // The accepted restart candidate never ran. Diff later candidates against
+        // the running baseline even if this transaction fails before commit.
+        currentConfig = restartBaseline.config;
+        currentCompareConfig = restartBaseline.compareConfig;
+        restartBaseline = undefined;
+        plan = runningPlan;
+      }
+    }
     if (application?.requireImmediateApplication && (plan.restartGateway || plan.reloadPlugins)) {
       throw new Error(
         "The plugin or restart requirement changed before activation. Complete that update separately, then retry the saved sign-in.",
       );
     }
     if (plan.restartGateway) {
+      const baselineBeforeRestart = { config: currentConfig, compareConfig: currentCompareConfig };
       await opts.onConfigChange?.(plan, nextConfig);
       // Rejection leaves the baseline unchanged so the same config can retry.
       await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
+      restartBaseline ??= baselineBeforeRestart;
+      if (followUp.requiresRestart || owesInstallChange) {
+        restartBaseline.pinned = true;
+      }
       await commitReloadBaseline();
       // The accepted restart owns snapshot republication at next startup.
       settleCandidateApplications(candidate, "restart-pending");
@@ -617,6 +680,11 @@ export function startGatewayConfigReloader(
     }
     // No-op plans also publish the runtime snapshot before its applied receipt.
     const applyRuntime = isNoopGatewayReloadPlan(plan) ? opts.onNoopConfigCommit : opts.onHotReload;
+    if (restartBaseline && plan.changedPaths.length > 0) {
+      // No-op plans still publish runtime state (e.g. logging), and even a failed
+      // hot application may have moved part of the runtime.
+      restartBaseline.hotCommitted = true;
+    }
     await opts.onConfigChange?.(plan, nextConfig);
     let applicationStatus: void | GatewayHotReloadApplication;
     try {

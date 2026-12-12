@@ -254,7 +254,15 @@ export function resolveConfigReloadDelta(
     }
     return plan;
   };
-  return { changedPaths, buildPlan };
+  const owesInstallChange =
+    configInstallMetadata.forceChangedPaths.length > 0 ||
+    installMetadata.forceChangedPaths.length > 0 ||
+    pluginInstallRecordChangedPaths.some(
+      (path) =>
+        !installMetadata.noopPaths.includes(path) &&
+        !configInstallMetadata.noopPaths.includes(path),
+    );
+  return { changedPaths, buildPlan, owesInstallChange };
 }
 
 export function settleIndependentConfigApplications(
