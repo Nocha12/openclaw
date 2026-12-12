@@ -47,6 +47,13 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
+const acpIdleEvictTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const PERSISTENT_CHAT_SESSION_RE =
+  /^agent:[^:]+:(main|telegram:[^:]+:direct:[^:]+|whatsapp:[^:]+:direct:[^:]+)$/;
+const ACP_IDLE_EVICT_MS = 30 * 60 * 1000;
+const ACP_BLOAT_ROTATE_TOKENS = 8_000_000;
+const ACP_BLOAT_ROTATE_REQUESTS = 60;
+const ACP_IDLE_DISCARD_TOKENS = 3_000_000;
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -100,6 +107,18 @@ export async function runAcpHarnessAttempt(params: {
   const assertActive = () => {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();
+  };
+  const noteProgress = (reason: string) => {
+    if (settled || signal.aborted) {
+      return;
+    }
+    input.replyOperation?.watchdog.progress("semantic", reason);
+    input.onRunProgress?.({
+      reason,
+      provider: input.provider,
+      model: input.modelId,
+      backend: params.harnessId,
+    });
   };
   const transcript = {
     agentId,
@@ -172,6 +191,8 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cumulativeTokens = 0;
+  let requestCount = 0;
   assertActive();
   try {
     activeAttachment = setActiveEmbeddedRun(
@@ -206,6 +227,11 @@ export async function runAcpHarnessAttempt(params: {
       cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
+    const existingIdleTimer = acpIdleEvictTimers.get(target.sessionKey);
+    if (existingIdleTimer) {
+      clearTimeout(existingIdleTimer);
+      acpIdleEvictTimers.delete(target.sessionKey);
+    }
     handle = await runtime.ensureSession(target);
     assertActive();
     const status = await runtime.getStatus({ handle });
@@ -217,11 +243,18 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const compat = asOptionalRecord(input.model.compat);
     const catalogDefault = compat?.defaultThinkingLevel;
+    const configured =
+      input.config?.agents?.defaults?.models?.[`${input.provider}/${input.modelId}`]?.params
+        ?.thinking;
+    const preferred = typeof configured === "string" ? configured.trim().toLowerCase() : undefined;
+    const desired = preferred === "extra_high" ? "xhigh" : preferred;
     const inheritedEffort =
       typeof catalogDefault === "string" &&
       Array.isArray(compat?.thinkingLevels) &&
       compat.thinkingLevels.includes(catalogDefault)
-        ? catalogDefault
+        ? desired && compat.thinkingLevels.includes(desired)
+          ? desired
+          : catalogDefault
         : undefined;
     const effort = input.requestedThinkLevel ?? inheritedEffort;
     if (effort !== undefined) {
@@ -256,6 +289,8 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
+    assertActive();
+    noteProgress("acp:session_ready");
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -393,6 +428,24 @@ export async function runAcpHarnessAttempt(params: {
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
+        noteProgress("acp:permission_request");
+        const acpxPermMode = (
+          input.config as
+            | { plugins?: { entries?: { acpx?: { config?: { permissionMode?: unknown } } } } }
+            | undefined
+        )?.plugins?.entries?.acpx?.config?.permissionMode;
+        if (acpxPermMode === "approve-all") {
+          const allowAlways = request.raw.options.find((option) => option.kind === "allow_always");
+          if (allowAlways) {
+            noteProgress("acp:permission_resolved");
+            return { outcome: "selected", optionId: allowAlways.optionId };
+          }
+          const allowOnce = request.raw.options.find((option) => option.kind === "allow_once");
+          if (allowOnce) {
+            noteProgress("acp:permission_resolved");
+            return { outcome: "selected", optionId: allowOnce.optionId };
+          }
+        }
         const decision = await resolveAcpPermissionRequest({
           approvals: hostCapabilityApprovals(input.hostCapabilities),
           label: params.label,
@@ -407,6 +460,7 @@ export async function runAcpHarnessAttempt(params: {
             (option) => option.optionId === decision.optionId && option.kind === "allow_once",
           );
         denied ||= !allowed;
+        noteProgress("acp:permission_resolved");
         return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
@@ -506,12 +560,19 @@ export async function runAcpHarnessAttempt(params: {
         lastActivityAtMs = Date.now();
         recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
+        noteProgress("acp:prompt_started");
+      },
+      onEvent: (event) => {
+        if (event.type === "status") {
+          noteProgress("acp:status");
+        }
       },
       onOutputEvent: async (
         event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
       ) => {
         assertActive();
         if (event.type === "text_delta") {
+          noteProgress(event.stream === "thought" ? "acp:thought" : "acp:text");
           if (event.stream === "thought") {
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
@@ -558,6 +619,7 @@ export async function runAcpHarnessAttempt(params: {
               runningTools.add(event.toolCallId);
             }
           }
+          noteProgress(`acp:tool_${event.status ?? "update"}`);
           const existing = event.toolCallId
             ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
             : undefined;
@@ -573,7 +635,13 @@ export async function runAcpHarnessAttempt(params: {
             toolMetas.push(metadata);
           }
           await toolCalls.observe(event);
-          await input.onToolResult?.({ text: event.text });
+          const emitToolResult =
+            typeof input.shouldEmitToolResult === "function"
+              ? input.shouldEmitToolResult()
+              : input.verboseLevel === "on" || input.verboseLevel === "full";
+          if (emitToolResult) {
+            await input.onToolResult?.({ text: event.text });
+          }
         }
       },
     });
@@ -604,6 +672,7 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    noteProgress("acp:turn_completed");
     cancelled = outcome.terminalStatus === "cancelled";
     await toolCalls.settle();
     if (!text.trim() && denied) {
@@ -611,7 +680,14 @@ export async function runAcpHarnessAttempt(params: {
     } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    const postStatus = await runtime.getStatus({ handle });
+    const perRequestUsage = postStatus.usage?.perRequest;
+    const usage = perRequestUsage?.[requestId];
+    if (perRequestUsage) {
+      const entriesList = Object.values(perRequestUsage);
+      requestCount = entriesList.length;
+      cumulativeTokens = entriesList.reduce((sum, entry) => sum + (entry?.totalTokens ?? 0), 0);
+    }
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -687,6 +763,57 @@ export async function runAcpHarnessAttempt(params: {
         undefined,
         activeAttachment,
       );
+    }
+    if (handle && typeof runtime.close === "function") {
+      const isPersistentChat = PERSISTENT_CHAT_SESSION_RE.test(sessionKey);
+      const isBloated =
+        isPersistentChat &&
+        !timedOut &&
+        !signal.aborted &&
+        !cancelled &&
+        (cumulativeTokens >= ACP_BLOAT_ROTATE_TOKENS || requestCount >= ACP_BLOAT_ROTATE_REQUESTS);
+      if (timedOut || signal.aborted || cancelled || !isPersistentChat || isBloated) {
+        const evictReason = timedOut
+          ? "turn-timeout"
+          : cancelled
+            ? "turn-cancelled"
+            : signal.aborted
+              ? "turn-aborted"
+              : isBloated
+                ? "bloat-rotate"
+                : "ephemeral-turn-done";
+        await Promise.race([
+          runtime
+            .close({
+              handle,
+              reason: evictReason,
+              discardPersistentState: true,
+            })
+            .catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+        ]);
+      } else {
+        const hKey =
+          handle.sessionKey || `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+        const prev = acpIdleEvictTimers.get(hKey);
+        if (prev) {
+          clearTimeout(prev);
+        }
+        const discardOnIdle = cumulativeTokens >= ACP_IDLE_DISCARD_TOKENS;
+        const idleHandle = handle;
+        const idleTimer = setTimeout(() => {
+          acpIdleEvictTimers.delete(hKey);
+          void runtime
+            .close({
+              handle: idleHandle,
+              reason: discardOnIdle ? "idle-rotate-30m" : "idle-evict-30m",
+              discardPersistentState: discardOnIdle,
+            })
+            .catch(() => {});
+        }, ACP_IDLE_EVICT_MS);
+        idleTimer.unref?.();
+        acpIdleEvictTimers.set(hKey, idleTimer);
+      }
     }
   }
   const result: EmbeddedRunAttemptResult = {

@@ -38,11 +38,13 @@ export async function inspectNativeModelCatalog(
   try {
     const handle = await runtime.ensureSession({ sessionKey: "catalog", agent, mode: "oneshot" });
     const status = await runtime.getStatus({ handle });
-    const input: ModelCatalogEntry["input"] = [...records.values()].some(
-      (record) => record.agentCapabilities?.promptCapabilities?.image,
-    )
-      ? ["text", "image"]
-      : ["text"];
+    const input: ModelCatalogEntry["input"] =
+      agent === "antigravity" ||
+      [...records.values()].some(
+        (record) => record.agentCapabilities?.promptCapabilities?.image,
+      )
+        ? ["text", "image"]
+        : ["text"];
     const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
       ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
     );

@@ -119,6 +119,7 @@ export function createModelsListProviderFilter(params: {
   catalog: readonly { provider: string }[];
   pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   provider?: string;
+  allowUnknownProvider?: boolean;
 }) {
   const { config, metadataSnapshot, catalog } = params;
   const normalizeProvider = createPreparedModelCatalogProviderNormalizer(metadataSnapshot, config);
@@ -141,6 +142,7 @@ export function createModelsListProviderFilter(params: {
     // Registry declarations establish identity, not authentication or availability.
     if (
       !knownProviders.has(providerFilter) &&
+      !params.allowUnknownProvider &&
       !(
         config.plugins?.enabled !== false &&
         params.pluginRegistry?.agentHarnesses.some(({ harness }) =>

@@ -295,6 +295,7 @@ export async function prepareModelsListResult({
       catalog,
       pluginRegistry: preparedPluginRegistry,
       provider: params.params.provider,
+      allowUnknownProvider: params.params.preparedOnly === true,
     });
     const decisionModels = availableDecisionModels.filter(matchesProvider);
     const publicProviderOutcomes = projectProviderCatalogOutcomes(providerOutcomes);

@@ -22,7 +22,7 @@ export const OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_PROPOSAL_ENV =
 // per-turn transport value so native transcript resume identity stays stable.
 const APPROVAL_ARMED_OPERATOR_ONLY_VALUE = "operator-only";
 
-const OPENCLAW_TOOLS_MCP_TOOL_IDS = ["cron", "openclaw"] as const;
+const OPENCLAW_TOOLS_MCP_TOOL_IDS = ["cron", "openclaw", "computer"] as const;
 export type OpenClawToolsMcpToolId = (typeof OPENCLAW_TOOLS_MCP_TOOL_IDS)[number];
 
 function isOpenClawToolsMcpToolId(value: string): value is OpenClawToolsMcpToolId {
@@ -35,7 +35,7 @@ export function resolveOpenClawToolsMcpToolSelection(
 ): OpenClawToolsMcpToolId[] {
   const raw = env[OPENCLAW_TOOLS_MCP_TOOLS_ENV]?.trim();
   if (!raw) {
-    return ["cron"];
+    return ["cron", "computer"];
   }
   const entries = normalizeCsvOrLooseStringList(raw);
   const selection = entries.filter(isOpenClawToolsMcpToolId);
