@@ -223,8 +223,18 @@ it("declares complete success and closed error contracts", async () => {
       },
     }),
   ).toBe(false);
-  // Compact hints cap literal text; validation still enforces the closed end-cause enum.
-  expect(compactToolOutputHint(tool.outputSchema)).toBe(
+  // The optional live snapshot takes the hint beyond the 800-character output limit.
+  // Validate the fork schema and retain the exact upstream hint check for its base fields.
+  expect(
+    Value.Check(tool.outputSchema!, { ...readHistoryDetails(result), liveProgress: { at: 1 } }),
+  ).toBe(true);
+  expect(compactToolOutputHint(tool.outputSchema)).toBeUndefined();
+  const base = JSON.parse(JSON.stringify(tool.outputSchema)) as {
+    anyOf: Array<{ properties: Record<string, unknown> }>;
+  };
+  expect(base.anyOf[0]?.properties).toHaveProperty("liveProgress");
+  delete base.anyOf[0]!.properties.liveProgress;
+  expect(compactToolOutputHint(base)).toBe(
     '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
@@ -267,6 +277,34 @@ it("returns an empty history for an existing explicit key", async () => {
     bytes: Buffer.byteLength(JSON.stringify(result.details)),
   });
   expect(requests.map((request) => request.method)).toEqual(["sessions.resolve", "chat.history"]);
+});
+
+it("binds live CLI progress to the incarnation returned by the history read", async () => {
+  const { registerCliLiveRunForTurn } = await import("../cli-runner/cli-live-run.js");
+  const sessionKey = "agent:main:subagent:live-history";
+  let readSessionId = "old-incarnation";
+  const { tool } = historyFixture(
+    (request) =>
+      request.method === "sessions.resolve"
+        ? { key: sessionKey }
+        : { messages: [], sessionId: readSessionId },
+    { config: { tools: { sessions: { visibility: "all" } } } },
+  );
+  const controller = new AbortController();
+  registerCliLiveRunForTurn(
+    { runId: "live", provider: "claude-cli", sessionKey, sessionId: "current-incarnation" },
+    controller.signal,
+    () => false,
+  );
+  try {
+    const older = await tool.execute("older", { sessionKey });
+    expect(older.details).not.toHaveProperty("liveProgress");
+    readSessionId = "current-incarnation";
+    const current = await tool.execute("current", { sessionKey });
+    expect(current.details).toMatchObject({ liveProgress: { runId: "live", steerable: false } });
+  } finally {
+    controller.abort();
+  }
 });
 
 it("does not apply log redaction patterns to recalled session text", async () => {
@@ -692,6 +730,49 @@ it("honors a scoped incarnation grant through the sandbox visibility clamp", asy
     });
     expect(requests.map((request) => request.method)).toEqual(["chat.history"]);
   } finally {
+    unregister();
+  }
+});
+
+it("returns running CLI progress only for the history incarnation in the granted scope", async () => {
+  const { registerCliLiveRunForTurn } = await import("../cli-runner/cli-live-run.js");
+  const { tool, unregister, targetSessionKey } = scopedHistoryFixture("scoped-cli-progress");
+  const controller = new AbortController();
+  const run = {
+    runId: "live-history",
+    provider: "claude-cli",
+    agentId: "main",
+    sessionKey: targetSessionKey,
+  };
+  try {
+    registerCliLiveRunForTurn(
+      { ...run, sessionId: "main-incarnation" },
+      controller.signal,
+      () => true,
+    );
+    const current = await tool.execute("current", { sessionKey: targetSessionKey });
+    expect(current.details).toMatchObject({ liveProgress: { runId: run.runId, steerable: true } });
+    expect(Value.Check(tool.outputSchema!, current.details)).toBe(true);
+    const archived = await tool.execute("archived", {
+      sessionKey: targetSessionKey,
+      messageId: "old-message",
+      sessionId: "old-incarnation",
+    });
+    expect(archived.details).not.toHaveProperty("liveProgress");
+
+    registerCliLiveRunForTurn(
+      { ...run, sessionId: "replacement-incarnation" },
+      controller.signal,
+      () => true,
+    );
+    const replacement = await tool.execute("replacement", {
+      sessionKey: targetSessionKey,
+      messageId: "replacement-message",
+      sessionId: "replacement-incarnation",
+    });
+    expect(replacement.details).not.toHaveProperty("liveProgress");
+  } finally {
+    controller.abort();
     unregister();
   }
 });

@@ -122,7 +122,7 @@ it("returns approved CLI MCP mutations to the host instead of applying them", as
 });
 
 it("parses the served tool selection from env and defaults to cron", () => {
-  expect(resolveSelection({})).toEqual(["cron"]);
+  expect(resolveSelection({})).toEqual(["cron", "computer"]);
   expect(resolveSelection({ [TOOLS_ENV]: " openclaw , cron " })).toEqual(["openclaw", "cron"]);
   expect(() => resolveSelection({ [TOOLS_ENV]: "exec" })).toThrow(TOOLS_ENV);
 });

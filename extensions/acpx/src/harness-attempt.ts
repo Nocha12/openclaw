@@ -33,6 +33,14 @@ import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
+const acpIdleEvictTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const PERSISTENT_CHAT_SESSION_RE =
+  /^agent:[^:]+:(main|telegram:[^:]+:direct:[^:]+|whatsapp:[^:]+:direct:[^:]+)$/;
+const ACP_IDLE_EVICT_MS = 30 * 60 * 1000;
+const ACP_BLOAT_ROTATE_TOKENS = 8_000_000;
+const ACP_BLOAT_ROTATE_REQUESTS = 60;
+const ACP_IDLE_DISCARD_TOKENS = 3_000_000;
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -86,6 +94,18 @@ export async function runAcpHarnessAttempt(params: {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();
   };
+  const noteProgress = (reason: string) => {
+    if (settled || signal.aborted) {
+      return;
+    }
+    input.replyOperation?.watchdog.progress("semantic", reason);
+    input.onRunProgress?.({
+      reason,
+      provider: input.provider,
+      model: input.modelId,
+      backend: params.harnessId,
+    });
+  };
   const transcript = {
     agentId,
     sessionKey,
@@ -136,6 +156,8 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cumulativeTokens = 0;
+  let requestCount = 0;
   assertActive();
   try {
     activeAttachment = setActiveEmbeddedRun(
@@ -170,6 +192,11 @@ export async function runAcpHarnessAttempt(params: {
       cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
+    const existingIdleTimer = acpIdleEvictTimers.get(target.sessionKey);
+    if (existingIdleTimer) {
+      clearTimeout(existingIdleTimer);
+      acpIdleEvictTimers.delete(target.sessionKey);
+    }
     handle = await runtime.ensureSession(target);
     assertActive();
     const status = await runtime.getStatus({ handle });
@@ -181,11 +208,18 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const compat = asOptionalRecord(input.model.compat);
     const catalogDefault = compat?.defaultThinkingLevel;
+    const configured =
+      input.config?.agents?.defaults?.models?.[`${input.provider}/${input.modelId}`]?.params
+        ?.thinking;
+    const preferred = typeof configured === "string" ? configured.trim().toLowerCase() : undefined;
+    const desired = preferred === "extra_high" ? "xhigh" : preferred;
     const inheritedEffort =
       typeof catalogDefault === "string" &&
       Array.isArray(compat?.thinkingLevels) &&
       compat.thinkingLevels.includes(catalogDefault)
-        ? catalogDefault
+        ? desired && compat.thinkingLevels.includes(desired)
+          ? desired
+          : catalogDefault
         : undefined;
     const effort =
       params.agent === "antigravity" ? (input.requestedThinkLevel ?? inheritedEffort) : undefined;
@@ -218,6 +252,8 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
+    assertActive();
+    noteProgress("acp:session_ready");
     const lastRequestId = status.lastRequestId;
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -299,12 +335,31 @@ export async function runAcpHarnessAttempt(params: {
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
+        noteProgress("acp:permission_request");
         const approvalSignal = AbortSignal.any([signal, context.signal]);
         const detail = JSON.stringify(request.raw.toolCall);
         // ACPX falls back from allow_once to allow_always; never widen the user's grant.
         const supportsAllowOnce = request.raw.options.some(
           (option) => option.kind === "allow_once",
         );
+        const supportsAllowAlways = request.raw.options.some(
+          (option) => option.kind === "allow_always",
+        );
+        const acpxPermMode = (
+          input.config as
+            | { plugins?: { entries?: { acpx?: { config?: { permissionMode?: unknown } } } } }
+            | undefined
+        )?.plugins?.entries?.acpx?.config?.permissionMode;
+        if (acpxPermMode === "approve-all") {
+          if (supportsAllowAlways) {
+            noteProgress("acp:permission_resolved");
+            return { outcome: "allow_always" };
+          }
+          if (supportsAllowOnce) {
+            noteProgress("acp:permission_resolved");
+            return { outcome: "allow_once" };
+          }
+        }
         const requestResult = await input.hostCapabilities.requestApproval({
           title: `${params.label} permission request`,
           description: request.raw.toolCall.title ?? "Native tool action",
@@ -329,6 +384,7 @@ export async function runAcpHarnessAttempt(params: {
         approvalSignal.throwIfAborted();
         const allowed = supportsAllowOnce && result?.decision === "allow-once";
         denied ||= !allowed;
+        noteProgress("acp:permission_resolved");
         return { outcome: allowed ? "allow_once" : "reject_once" };
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
@@ -400,12 +456,19 @@ export async function runAcpHarnessAttempt(params: {
         started = true;
         recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
+        noteProgress("acp:prompt_started");
+      },
+      onEvent: (event) => {
+        if (event.type === "status") {
+          noteProgress("acp:status");
+        }
       },
       onOutputEvent: async (
         event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
       ) => {
         assertActive();
         if (event.type === "text_delta") {
+          noteProgress(event.stream === "thought" ? "acp:thought" : "acp:text");
           if (event.stream === "thought") {
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
@@ -445,6 +508,7 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           toolBoundary = true;
+          noteProgress(`acp:tool_${event.status ?? "update"}`);
           const existing = event.toolCallId
             ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
             : undefined;
@@ -459,7 +523,13 @@ export async function runAcpHarnessAttempt(params: {
           } else {
             toolMetas.push(metadata);
           }
-          await input.onToolResult?.({ text: event.text });
+          const emitToolResult =
+            typeof input.shouldEmitToolResult === "function"
+              ? input.shouldEmitToolResult()
+              : input.verboseLevel === "on" || input.verboseLevel === "full";
+          if (emitToolResult) {
+            await input.onToolResult?.({ text: event.text });
+          }
         }
       },
     });
@@ -473,13 +543,21 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    noteProgress("acp:turn_completed");
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
     } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    const postStatus = await runtime.getStatus({ handle });
+    const perRequestUsage = postStatus.usage?.perRequest;
+    const usage = perRequestUsage?.[requestId];
+    if (perRequestUsage) {
+      const entriesList = Object.values(perRequestUsage);
+      requestCount = entriesList.length;
+      cumulativeTokens = entriesList.reduce((sum, entry) => sum + (entry?.totalTokens ?? 0), 0);
+    }
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -538,6 +616,57 @@ export async function runAcpHarnessAttempt(params: {
         undefined,
         activeAttachment,
       );
+    }
+    if (handle && typeof runtime.close === "function") {
+      const isPersistentChat = PERSISTENT_CHAT_SESSION_RE.test(sessionKey);
+      const isBloated =
+        isPersistentChat &&
+        !timedOut &&
+        !signal.aborted &&
+        !cancelled &&
+        (cumulativeTokens >= ACP_BLOAT_ROTATE_TOKENS || requestCount >= ACP_BLOAT_ROTATE_REQUESTS);
+      if (timedOut || signal.aborted || cancelled || !isPersistentChat || isBloated) {
+        const evictReason = timedOut
+          ? "turn-timeout"
+          : cancelled
+            ? "turn-cancelled"
+            : signal.aborted
+              ? "turn-aborted"
+              : isBloated
+                ? "bloat-rotate"
+                : "ephemeral-turn-done";
+        await Promise.race([
+          runtime
+            .close({
+              handle,
+              reason: evictReason,
+              discardPersistentState: true,
+            })
+            .catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+        ]);
+      } else {
+        const hKey =
+          handle.sessionKey || `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+        const prev = acpIdleEvictTimers.get(hKey);
+        if (prev) {
+          clearTimeout(prev);
+        }
+        const discardOnIdle = cumulativeTokens >= ACP_IDLE_DISCARD_TOKENS;
+        const idleHandle = handle;
+        const idleTimer = setTimeout(() => {
+          acpIdleEvictTimers.delete(hKey);
+          void runtime
+            .close({
+              handle: idleHandle,
+              reason: discardOnIdle ? "idle-rotate-30m" : "idle-evict-30m",
+              discardPersistentState: discardOnIdle,
+            })
+            .catch(() => {});
+        }, ACP_IDLE_EVICT_MS);
+        idleTimer.unref?.();
+        acpIdleEvictTimers.set(hKey, idleTimer);
+      }
     }
   }
   const result: EmbeddedRunAttemptResult = {
