@@ -21,6 +21,7 @@ export async function inspectNativeModelCatalog(
       id,
       name,
       nativeRuntime: provider,
+      ...(agent === "antigravity" ? { input: ["text", "image"] as ("text" | "image")[] } : {}),
     }));
   if (agent !== "antigravity") {
     return entriesFor(await inspectAgentModels(options));
