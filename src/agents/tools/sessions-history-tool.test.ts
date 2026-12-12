@@ -223,9 +223,19 @@ it("declares complete success and closed error contracts", async () => {
       },
     }),
   ).toBe(false);
-  // Compact hints cap literal text; validation still enforces the closed end-cause enum.
-  expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; liveProgress?: unknown; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
+  // The optional live snapshot takes the hint beyond the 800-character output limit.
+  // Validate the fork schema and retain the exact upstream hint check for its base fields.
+  expect(
+    Value.Check(tool.outputSchema!, { ...readHistoryDetails(result), liveProgress: { at: 1 } }),
+  ).toBe(true);
+  expect(compactToolOutputHint(tool.outputSchema)).toBeUndefined();
+  const base = JSON.parse(JSON.stringify(tool.outputSchema)) as {
+    anyOf: Array<{ properties: Record<string, unknown> }>;
+  };
+  expect(base.anyOf[0]?.properties).toHaveProperty("liveProgress");
+  delete base.anyOf[0]!.properties.liveProgress;
+  expect(compactToolOutputHint(base)).toBe(
+    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
 
