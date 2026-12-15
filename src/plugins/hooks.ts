@@ -1027,6 +1027,12 @@ export function createHookRunner(
   }
 
   return {
+    runBeforeSessionRoute: bindModifyingHook("before_session_route", {
+      mergeResults: (acc, next) => ({
+        sessionKeyOverride: acc?.sessionKeyOverride ?? next.sessionKeyOverride,
+        projectId: acc?.projectId ?? next.projectId,
+      }),
+    }),
     runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
       mergeResults: (acc, next) => ({
         // Keep the first defined override so higher-priority hooks win, including [].

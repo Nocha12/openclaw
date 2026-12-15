@@ -170,6 +170,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   cron_reconciled: {},
   cron_changed: {},
   skill_changed: { voidTimeoutMs: 30_000 },
+  before_session_route: { conversationAccess: true, modifyingTimeoutMs: 8_000 },
   before_dispatch: {},
   reply_dispatch: {},
   before_install: { modifyingTimeoutMs: 15_000 },
@@ -340,6 +341,31 @@ type PluginHookAfterCompactionEvent = {
 export type PluginHookInboundClaimResult = {
   handled: boolean;
   reply?: ReplyPayload;
+};
+
+export type PluginHookBeforeSessionRouteEvent = {
+  content: string;
+  rawBody?: string;
+  replyToBody?: string;
+  channel?: string;
+  accountId?: string;
+  senderId?: string;
+  isGroup?: boolean;
+  threadId?: string | number;
+  sessionKey: string;
+};
+
+export type PluginHookBeforeSessionRouteContext = {
+  agentId: string;
+  channelId?: string;
+  accountId?: string;
+  sessionKey: string;
+  senderId?: string;
+};
+
+export type PluginHookBeforeSessionRouteResult = {
+  sessionKeyOverride?: string;
+  projectId?: string;
 };
 
 export type PluginHookBeforeDispatchEvent = {
@@ -772,6 +798,11 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     PluginHookInboundClaimResult
   >;
   channel_pairing_requested: PluginHookChannelPairingRequestedHandler;
+  before_session_route: AsyncPluginHook<
+    PluginHookBeforeSessionRouteEvent,
+    PluginHookBeforeSessionRouteContext,
+    PluginHookBeforeSessionRouteResult
+  >;
   before_dispatch: AsyncPluginHook<
     PluginHookBeforeDispatchEvent,
     PluginHookBeforeDispatchContext,
