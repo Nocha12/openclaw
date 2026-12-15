@@ -49,7 +49,7 @@ const ACP_QUIET_TOOL_MS = 15 * 60_000;
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 const acpIdleEvictTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const PERSISTENT_CHAT_SESSION_RE =
-  /^agent:[^:]+:(main|telegram:[^:]+:direct:[^:]+|whatsapp:[^:]+:direct:[^:]+)$/;
+  /^agent:[^:]+:(main|project:[^:]+|telegram:[^:]+:direct:[^:]+|whatsapp:[^:]+:direct:[^:]+)$/;
 const ACP_IDLE_EVICT_MS = 30 * 60 * 1000;
 const ACP_BLOAT_ROTATE_TOKENS = 8_000_000;
 const ACP_BLOAT_ROTATE_REQUESTS = 60;
@@ -551,8 +551,11 @@ export async function runAcpHarnessAttempt(params: {
       onBeforePrompt: assertActive,
       onEvent: (event) => {
         lastActivityAtMs = Date.now();
-        if (event.type === "status" && event.size) {
-          contextTokens = event.size;
+        if (event.type === "status") {
+          if (event.size) {
+            contextTokens = event.size;
+          }
+          noteProgress("acp:status");
         }
       },
       onPromptStarted: () => {
@@ -561,11 +564,6 @@ export async function runAcpHarnessAttempt(params: {
         recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
         noteProgress("acp:prompt_started");
-      },
-      onEvent: (event) => {
-        if (event.type === "status") {
-          noteProgress("acp:status");
-        }
       },
       onOutputEvent: async (
         event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
