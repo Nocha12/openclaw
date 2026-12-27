@@ -45,7 +45,11 @@ import {
   getCliMessagingDeliveryEvidence,
 } from "./delivery-evidence.js";
 import { createCliEventHandlers } from "./execute-events.js";
-import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
+import {
+  NODE_CLAUDE_FORWARD_ENV_KEYS,
+  resolveNodeClaudeAuthEnv,
+  resolveNodeClaudeClearEnv,
+} from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -421,9 +425,10 @@ export async function executePreparedCliRun(
           ...Object.fromEntries(forwarded),
           ...resolveNodeClaudeAuthEnv(context),
         };
-        const clear = selectedClaudeClearEnv
-          ? [...selectedClaudeClearEnv]
-          : [...NODE_CLAUDE_FORWARD_ENV_KEYS].filter((key) => backend.clearEnv?.includes(key));
+        const clear = resolveNodeClaudeClearEnv(
+          selectedClaudeClearEnv ??
+            [...NODE_CLAUDE_FORWARD_ENV_KEYS].filter((key) => backend.clearEnv?.includes(key)),
+        );
         nodeEnv = Object.keys(overrides).length ? overrides : undefined;
         nodeClearEnv = clear.length ? clear : undefined;
       }
