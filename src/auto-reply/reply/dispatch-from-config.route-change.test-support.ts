@@ -29,6 +29,7 @@ import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
 import * as runtimeLoaders from "./dispatch-from-config.runtime-loaders.js";
 import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { claimInboundDedupe, resetInboundDedupe } from "./inbound-dedupe.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 
@@ -80,6 +81,7 @@ export async function createHookHarness(params: {
   beforeDispatch?:
     | PluginHookHandlerMap["before_dispatch"]
     | readonly PluginHookHandlerMap["before_dispatch"][];
+  beforeSessionRoute?: PluginHookHandlerMap["before_session_route"];
   label: string;
   messageId: string;
   replyDispatch?: PluginHookHandlerMap["reply_dispatch"];
@@ -154,6 +156,9 @@ export async function createHookHarness(params: {
   for (const [index, handler] of [params.beforeDispatch ?? []].flat().entries()) {
     pluginApi.on("before_dispatch", handler, { priority: -index });
   }
+  if (params.beforeSessionRoute) {
+    pluginApi.on("before_session_route", params.beforeSessionRoute);
+  }
   if (params.replyDispatch) {
     pluginApi.on("reply_dispatch", params.replyDispatch, { eligibleDispatchKinds: ["agent"] });
   }
@@ -210,7 +215,10 @@ export async function createHookHarness(params: {
         : undefined,
     });
   };
-  const invoke = (ctx: Awaited<ReturnType<typeof buildContext>>) =>
+  const invoke = (
+    ctx: Awaited<ReturnType<typeof buildContext>>,
+    replyOptions?: InternalGetReplyOptions,
+  ) =>
     (pendingDispatch = (async () => {
       const dispatcher = createReplyDispatcher({
         deliver: async () => {
@@ -223,6 +231,7 @@ export async function createHookHarness(params: {
             ctx,
             cfg,
             dispatcher,
+            ...(replyOptions ? { replyOptions } : {}),
             replyResolver: async () => {
               throw new Error("The registered dispatch hook was not selected");
             },
