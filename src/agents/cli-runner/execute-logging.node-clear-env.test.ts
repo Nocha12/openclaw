@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { CLAUDE_CLI_CLEAR_ENV } from "../../../extensions/anthropic/cli-constants.js";
+import { buildAnthropicCliBackend } from "../../../extensions/anthropic/api.js";
 import {
   CLAUDE_NODE_CLEAR_ENV,
   decodeClaudeCliNodeRunParams,
 } from "../../node-host/invoke-agent-cli-claude-params.js";
 import { resolveNodeClaudeClearEnv } from "./execute-logging.js";
+
+const backendClearEnv = buildAnthropicCliBackend().config.clearEnv ?? [];
 
 describe("resolveNodeClaudeClearEnv", () => {
   it("reproduces the node rejection for the unfiltered backend clear list", async () => {
@@ -12,7 +14,7 @@ describe("resolveNodeClaudeClearEnv", () => {
       decodeClaudeCliNodeRunParams(
         JSON.stringify({
           argv: ["-p"],
-          clearEnv: [...CLAUDE_CLI_CLEAR_ENV],
+          clearEnv: [...backendClearEnv],
           timeoutMs: 60_000,
           idleTimeoutMs: 60_000,
         }),
@@ -22,7 +24,7 @@ describe("resolveNodeClaudeClearEnv", () => {
 
   it("keeps the full backend clear list within the paired-node contract", async () => {
     const clearEnv = resolveNodeClaudeClearEnv([
-      ...CLAUDE_CLI_CLEAR_ENV,
+      ...backendClearEnv,
       "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
       "CLAUDE_CODE_DISABLE_1M_CONTEXT",
     ]);
@@ -47,7 +49,7 @@ describe("resolveNodeClaudeClearEnv", () => {
   });
 
   it("drops only the thinking knobs nodes do not accept", () => {
-    const dropped = CLAUDE_CLI_CLEAR_ENV.filter((key) => !CLAUDE_NODE_CLEAR_ENV.has(key));
+    const dropped = backendClearEnv.filter((key) => !CLAUDE_NODE_CLEAR_ENV.has(key));
     expect(dropped.toSorted()).toEqual([
       "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
       "MAX_THINKING_TOKENS",

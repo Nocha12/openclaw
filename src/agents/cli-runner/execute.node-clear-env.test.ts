@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CLAUDE_CLI_CLEAR_ENV } from "../../../extensions/anthropic/cli-constants.js";
+import { buildAnthropicCliBackend } from "../../../extensions/anthropic/api.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { decodeClaudeCliNodeRunParams } from "../../node-host/invoke-agent-cli-claude-params.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
@@ -51,7 +51,7 @@ it("sends a clearEnv the paired node accepts when a stored Claude token is selec
       execNode: "node-a",
     },
   });
-  context.preparedBackend.backend.clearEnv = [...CLAUDE_CLI_CLEAR_ENV];
+  context.preparedBackend.backend.clearEnv = buildAnthropicCliBackend().config.clearEnv;
   context.preparedBackend.env = {
     ...context.preparedBackend.env,
     CLAUDE_CODE_OAUTH_TOKEN: "placeholder",
