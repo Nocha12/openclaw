@@ -31,6 +31,10 @@ import {
 import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import {
+  markDirectChannelUserMessage,
+  readDirectChannelInputProvenance,
+} from "../../sessions/channel-input-origin.js";
+import {
   bindRequesterProfile,
   getRequesterProfile,
   readChannelOperatorRefusal,
@@ -181,6 +185,37 @@ describe("sanitizeSessionRouteOverride", () => {
         agentId: "main",
         currentSessionKey: "agent:main:main",
         override,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("rejects empty/unrepresentable/mismatched agentId selectors and invalid agentId format", () => {
+    expect(
+      sanitizeSessionRouteOverride({
+        agentId: "",
+        currentSessionKey: "agent:work:main",
+        override: "agent:main:project:demo",
+      }),
+    ).toBeUndefined();
+    expect(
+      sanitizeSessionRouteOverride({
+        agentId: "!!!",
+        currentSessionKey: "agent:work:main",
+        override: "agent:main:project:demo",
+      }),
+    ).toBeUndefined();
+    expect(
+      sanitizeSessionRouteOverride({
+        agentId: "-work",
+        currentSessionKey: "agent:-work:main",
+        override: "agent:work:project:demo",
+      }),
+    ).toBeUndefined();
+    expect(
+      sanitizeSessionRouteOverride({
+        agentId: "main",
+        currentSessionKey: "agent:work:main",
+        override: "agent:main:project:demo",
       }),
     ).toBeUndefined();
   });
@@ -501,6 +536,60 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
     expect((crossAgentHost[pubSym] as { requesterSessionKey: string }).requesterSessionKey).toBe(
       "agent:main:main",
     );
+  });
+
+  it("skips pre-pinned RuntimePolicySessionKey and non-canonical source agentId keys", async () => {
+    const handler = vi.fn(async () => ({ sessionKeyOverride: "agent:main:project:demo" }));
+    registerBeforeSessionRouteHook(handler);
+
+    const pinnedPolicyCtx = {
+      SessionKey: "agent:main:main",
+      RuntimePolicySessionKey: "agent:main:group:thread-1",
+      Body: "digest",
+      Provider: "telegram",
+    } as FinalizedMsgContext;
+    expect(await maybeApplyBeforeSessionRouteHook(pinnedPolicyCtx, {} as OpenClawConfig)).toBe(
+      pinnedPolicyCtx,
+    );
+
+    for (const badKey of [
+      "agent:!!!:main",
+      "agent:-work:main",
+      "agent:ops 中文:main",
+      `agent:${"a".repeat(65)}:main`,
+    ]) {
+      const badCtx = {
+        SessionKey: badKey,
+        Body: "hello",
+        Provider: "telegram",
+      } as FinalizedMsgContext;
+      expect(await maybeApplyBeforeSessionRouteHook(badCtx, {} as OpenClawConfig)).toBe(badCtx);
+    }
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("preserves direct channel user message 5-tuple provenance when OriginatingChannel is undefined", async () => {
+    registerBeforeSessionRouteHook(async () => ({
+      sessionKeyOverride: "agent:main:project:demo",
+    }));
+    const ctx = {
+      SessionKey: "agent:main:main",
+      Body: "hello",
+      RawBody: "hello",
+      Provider: "telegram",
+      Surface: "telegram",
+      AccountId: "default",
+      SenderId: "u-1",
+      MessageSid: "msg-1",
+      To: "telegram:123",
+    } as FinalizedMsgContext;
+    markDirectChannelUserMessage(ctx);
+    expect(readDirectChannelInputProvenance(ctx)).toEqual({ kind: "external_user" });
+
+    const routed = await maybeApplyBeforeSessionRouteHook(ctx, {} as OpenClawConfig);
+    expect(routed.SessionKey).toBe("agent:main:project:demo");
+    expect(routed.OriginatingChannel).toBeUndefined();
+    expect(readDirectChannelInputProvenance(routed)).toEqual({ kind: "external_user" });
   });
 
   it("ignores blank overrides and non-string fields from earlier hooks without throwing", async () => {

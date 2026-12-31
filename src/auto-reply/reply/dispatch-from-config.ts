@@ -62,6 +62,7 @@ async function dispatchReplyFromConfigWithQueuePolicy(
 ): Promise<DispatchFromConfigResult> {
   const opts = inputParams.replyOptions;
   const skipBeforeSessionRoute =
+    Boolean(getGroupThreadTurn()) ||
     Boolean(readReplySourceInput(opts)) ||
     Boolean(opts?.internalEventExecution) ||
     Boolean(opts?.scheduledAutomation) ||

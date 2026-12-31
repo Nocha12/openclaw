@@ -12,11 +12,12 @@ import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import {
   isUnscopedSessionKeySentinel,
-  normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { isExternalHookSession } from "../../security/external-content-source.js";
 import { isAgentHarnessSessionKey } from "../../sessions/agent-harness-session-key.js";
+import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isAcpSessionKey,
   isCronRunSessionKey,
@@ -34,7 +35,7 @@ import type { FinalizedMsgContext } from "../templating.js";
 import { copyFinalizedInboundContextMarker } from "./inbound-context.js";
 import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 
-const VALID_OVERRIDE_RE = /^agent:[a-z0-9_-]+:[a-z0-9_-]+(?::[a-z0-9_-]+)*$/;
+const VALID_OVERRIDE_RE = /^agent:[a-z0-9][a-z0-9_-]{0,63}:[a-z0-9_-]+(?::[a-z0-9_-]+)*$/;
 const MAX_OVERRIDE_REST_LEN = 120;
 const RESERVED_SCOPE_SEGMENT_RE =
   /(?:^|:)(?:subagent|cron|hook|incognito|acp|acp-bridge|harness|dashboard|internal-session-effects|node|heartbeat|active-memory|boot|global|sessions)(?::|$)/i;
@@ -76,7 +77,15 @@ export function sanitizeSessionRouteOverride(params: {
   if (!candidate || !VALID_OVERRIDE_RE.test(candidate)) {
     return undefined;
   }
-  const normalizedAgentId = normalizeAgentId(params.agentId);
+  const strictAgent = normalizeAgentIdSelectorStrict(params.agentId);
+  if (!strictAgent.ok) {
+    return undefined;
+  }
+  const normalizedAgentId = strictAgent.value;
+  const parsedCurrent = parseAgentSessionKey(params.currentSessionKey.trim());
+  if (parsedCurrent && parsedCurrent.agentId !== normalizedAgentId) {
+    return undefined;
+  }
   const parsed = parseAgentSessionKey(candidate);
   if (
     !parsed ||
@@ -137,10 +146,21 @@ export async function maybeApplyBeforeSessionRouteHook(
   if (bindingFacts !== undefined && bindingFacts.kind !== "none") {
     return ctx;
   }
+  const runtimePolicySessionKey = (ctx as { RuntimePolicySessionKey?: unknown })
+    .RuntimePolicySessionKey;
+  if (typeof runtimePolicySessionKey === "string" && runtimePolicySessionKey.trim().length > 0) {
+    return ctx;
+  }
   const rawSessionKey = typeof ctx.SessionKey === "string" ? ctx.SessionKey.trim() : "";
+  const parsedSource = rawSessionKey ? parseAgentSessionKey(rawSessionKey) : null;
+  const strictSourceAgent = parsedSource
+    ? normalizeAgentIdSelectorStrict(parsedSource.agentId)
+    : null;
   if (
     !rawSessionKey ||
-    !parseAgentSessionKey(rawSessionKey) ||
+    !parsedSource ||
+    !strictSourceAgent?.ok ||
+    strictSourceAgent.value !== parsedSource.agentId ||
     isReservedSessionRouteKey(rawSessionKey)
   ) {
     return ctx;
@@ -167,6 +187,9 @@ export async function maybeApplyBeforeSessionRouteHook(
     config: cfg,
     fallbackAgentId: (ctx as { AgentId?: string }).AgentId,
   });
+  if (agentId !== strictSourceAgent.value) {
+    return ctx;
+  }
   const channel = ctx.Surface ?? ctx.Provider;
   const fallbackTo = ctx.To ?? ctx.From;
   const content =
@@ -206,12 +229,13 @@ export async function maybeApplyBeforeSessionRouteHook(
     if (!override) {
       return ctx;
     }
-    const preserveRequesterBinding =
-      ctx.OriginatingChannel == null && hasBoundRequesterProfile(ctx);
+    const preserveOriginatingChannelBinding =
+      ctx.OriginatingChannel == null &&
+      (hasBoundRequesterProfile(ctx) || readDirectChannelInputProvenance(ctx) !== undefined);
     const routedCtx: FinalizedMsgContext = {
       ...ctx,
       SessionKey: override,
-      ...(ctx.OriginatingChannel == null && !preserveRequesterBinding && channel != null
+      ...(ctx.OriginatingChannel == null && !preserveOriginatingChannelBinding && channel != null
         ? { OriginatingChannel: channel as FinalizedMsgContext["OriginatingChannel"] }
         : {}),
       ...(ctx.OriginatingTo == null && fallbackTo != null ? { OriginatingTo: fallbackTo } : {}),
