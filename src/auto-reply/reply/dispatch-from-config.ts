@@ -19,7 +19,12 @@ import type {
 } from "./dispatch-from-config.types.js";
 import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
 import { prepareInternalGetReplyOptions } from "./get-reply.types.js";
-import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
+import {
+  prepareReplySourceInput,
+  readReplySourceInput,
+  retireUnadoptedReplySource,
+} from "./reply-source-binding.js";
+import { maybeApplyBeforeSessionRouteHook } from "./session-route-hook.js";
 
 export type { DispatchFromConfigResult } from "./dispatch-from-config.types.js";
 
@@ -55,12 +60,37 @@ async function dispatchReplyFromConfigWithQueuePolicy(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
+  const opts = inputParams.replyOptions;
+  const skipBeforeSessionRoute =
+    Boolean(getGroupThreadTurn()) ||
+    Boolean(readReplySourceInput(opts)) ||
+    Boolean(opts?.internalEventExecution) ||
+    Boolean(opts?.scheduledAutomation) ||
+    opts?.abortSignal?.aborted === true ||
+    opts?.turnAdoptionLifecycle?.abortSignal?.aborted === true ||
+    opts?.expectedExistingSessionId !== undefined ||
+    opts?.pinExpectedExistingSession === true ||
+    opts?.requestedSessionId !== undefined ||
+    opts?.resumeRequestedSession === true ||
+    opts?.replyOperation !== undefined ||
+    opts?.expectedActiveReplyOperation !== undefined ||
+    opts?.recordedSessionActivity !== undefined ||
+    opts?.userTurnTranscriptRecorder !== undefined ||
+    opts?.sessionPrincipalTurn === true ||
+    opts?.newlyCreatedSessionId !== undefined ||
+    opts?.bindSessionCreation !== undefined ||
+    opts?.replyConversation !== undefined;
+  const routedCtx = skipBeforeSessionRoute
+    ? inputParams.ctx
+    : await maybeApplyBeforeSessionRouteHook(inputParams.ctx, inputParams.cfg);
+  const effectiveInputParams =
+    routedCtx === inputParams.ctx ? inputParams : { ...inputParams, ctx: routedCtx };
   const source = await prepareReplySourceInput(
-    inputParams.ctx,
-    inputParams.cfg,
-    prepareInternalGetReplyOptions(inputParams.replyOptions, inputParams.ctx),
+    effectiveInputParams.ctx,
+    effectiveInputParams.cfg,
+    prepareInternalGetReplyOptions(effectiveInputParams.replyOptions, effectiveInputParams.ctx),
   );
-  const params = { ...inputParams, replyOptions: source.options };
+  const params = { ...effectiveInputParams, replyOptions: source.options };
   const messageAuditTerminal = createInboundMessageAuditTerminal(params);
   let refreshedSessionSnapshot = false;
   try {

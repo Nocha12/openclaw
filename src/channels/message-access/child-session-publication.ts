@@ -1,6 +1,6 @@
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { ChannelRunAuthorizationError } from "./run-authorization-error.js";
 
 const PUBLICATION = Symbol("openclaw.childSessionPublication");
@@ -16,6 +16,29 @@ export class ChildSessionPublication {
     private readonly prepareSource?: () => Promise<(() => void) | null>,
     private readonly publicAudience = true,
   ) {}
+
+  rebindForSessionRoute(nextRequesterSessionKey: string): ChildSessionPublication {
+    if (this.#run || this.#preparation) {
+      return this;
+    }
+    if (
+      isIncognitoSessionKey(this.requesterSessionKey) ||
+      isIncognitoSessionKey(nextRequesterSessionKey)
+    ) {
+      return this;
+    }
+    const currentParsed = parseAgentSessionKey(this.requesterSessionKey);
+    const nextParsed = parseAgentSessionKey(nextRequesterSessionKey);
+    if (!currentParsed || !nextParsed || currentParsed.agentId !== nextParsed.agentId) {
+      return this;
+    }
+    return new ChildSessionPublication(
+      nextRequesterSessionKey,
+      this.assertSourceCurrent,
+      this.prepareSource,
+      this.publicAudience,
+    );
+  }
 
   prepare(): Promise<void> {
     return (this.#preparation ??= this.prepareSourceAuthorization());
@@ -110,6 +133,18 @@ export function bindChildSessionPublication(
       publicAudience,
     ),
   });
+}
+
+export function rebindChildSessionPublicationForSessionRoute(
+  context: object,
+  nextRequesterSessionKey: string,
+): void {
+  const publication: unknown = Reflect.get(context, PUBLICATION);
+  if (publication instanceof ChildSessionPublication) {
+    Object.assign(context, {
+      [PUBLICATION]: publication.rebindForSessionRoute(nextRequesterSessionKey),
+    });
+  }
 }
 
 export async function prepareChildSessionPublication(context: object): Promise<void> {

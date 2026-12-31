@@ -6,6 +6,8 @@ import {
 } from "./admission-decision-receipt.js";
 import {
   finalizedContextScopeKey,
+  finalizedContextScopeSnapshotsMatchForSessionRoute,
+  snapshotFinalizedContextScope,
   ownDataValue,
   publicResultScopeKey,
   scopedParticipantRef,
@@ -477,6 +479,39 @@ export function copyChannelParticipantAdmissionEvidence(source: object, target: 
     scope: targetScope,
     evidence: safeEvidence,
     resolver: sameScope && !resolverConflict ? original.resolver : undefined,
+    resolverConflict,
+  });
+}
+
+export function rebindChannelContextAdmissionEvidenceForSessionRoute(
+  source: object,
+  target: object,
+): void {
+  const original = readContextAdmission(source);
+  if (!original) {
+    return;
+  }
+  const sourceSnapshot = snapshotFinalizedContextScope(source);
+  const targetSnapshot = snapshotFinalizedContextScope(target);
+  const canRebind =
+    original.scope !== undefined &&
+    sourceSnapshot !== undefined &&
+    sourceSnapshot.scopeKey === original.scope &&
+    targetSnapshot !== undefined &&
+    finalizedContextScopeSnapshotsMatchForSessionRoute(sourceSnapshot, targetSnapshot);
+  const safeEvidence =
+    canRebind && activePayload(original.evidence, Date.now()) !== undefined
+      ? original.evidence
+      : unknownChannelAdmissionEvidence(AdmissionEvidence.read(original.evidence)?.audit);
+  const current = readContextAdmission(target);
+  const resolverConflict =
+    original.resolverConflict === true ||
+    current?.resolverConflict === true ||
+    Boolean(current?.resolver && original.resolver && current.resolver !== original.resolver);
+  writeContextAdmission(target, {
+    scope: targetSnapshot?.scopeKey,
+    evidence: safeEvidence,
+    resolver: canRebind && !resolverConflict ? original.resolver : undefined,
     resolverConflict,
   });
 }

@@ -39,6 +39,18 @@ export function isFinalizedInboundContext<T extends Record<string, unknown>>(
   return (ctx as T & { [FINALIZED_INBOUND_CONTEXT]?: boolean })[FINALIZED_INBOUND_CONTEXT] === true;
 }
 
+export function copyFinalizedInboundContextMarker(
+  source: Record<string, unknown>,
+  target: Record<string, unknown>,
+): void {
+  if (isFinalizedInboundContext(source)) {
+    Object.defineProperty(target, FINALIZED_INBOUND_CONTEXT, {
+      configurable: true,
+      value: true,
+    });
+  }
+}
+
 function resolveCanonicalInboundText(
   ctx: MsgContext & { BodyStripped?: unknown },
   opts: Pick<FinalizeInboundContextOptions, "forceBodyForAgent" | "forceBodyForCommands"> = {},

@@ -1037,6 +1037,17 @@ export function createHookRunner(
   }
 
   return {
+    runBeforeSessionRoute: bindModifyingHook("before_session_route", {
+      mergeResults: (acc, next) => {
+        const trimText = (value: unknown): string =>
+          typeof value === "string" ? value.trim() : "";
+        return {
+          sessionKeyOverride:
+            trimText(acc?.sessionKeyOverride) || trimText(next.sessionKeyOverride) || undefined,
+          projectId: trimText(acc?.projectId) || trimText(next.projectId) || undefined,
+        };
+      },
+    }),
     runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
       mergeResults: (acc, next) => ({
         modelOverride: acc?.modelOverride ?? next.modelOverride,
