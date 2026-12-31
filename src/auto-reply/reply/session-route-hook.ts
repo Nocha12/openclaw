@@ -1,6 +1,7 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { getGlobalHookRunnerRegistry } from "../../plugins/hook-runner-global-state.js";
+import { getGlobalHookRunner, getGlobalPluginRegistry } from "../../plugins/hook-runner-global.js";
 import type { FinalizedMsgContext } from "../templating.js";
 
 const VALID_OVERRIDE_RE = /^agent:[a-z0-9_-]+:[a-z0-9:_-]{1,120}$/;
@@ -31,16 +32,27 @@ export function sanitizeSessionRouteOverride(params: {
   return candidate;
 }
 
+function hasRegisteredBeforeSessionRouteHook(): boolean {
+  const registry = getGlobalHookRunnerRegistry() ?? getGlobalPluginRegistry();
+  return (
+    Array.isArray(registry?.typedHooks) &&
+    registry.typedHooks.some((hook) => hook.hookName === "before_session_route")
+  );
+}
+
 export async function maybeApplyBeforeSessionRouteHook(
   ctx: FinalizedMsgContext,
   cfg: OpenClawConfig,
 ): Promise<FinalizedMsgContext> {
-  const hookRunner = getGlobalHookRunner();
-  if (!hookRunner?.hasHooks("before_session_route")) {
-    return ctx;
-  }
   const rawSessionKey = typeof ctx.SessionKey === "string" ? ctx.SessionKey.trim() : "";
   if (!rawSessionKey || RESERVED_SCOPE_RE.test(rawSessionKey)) {
+    return ctx;
+  }
+  if (!hasRegisteredBeforeSessionRouteHook()) {
+    return ctx;
+  }
+  const hookRunner = getGlobalHookRunner();
+  if (!hookRunner?.hasHooks("before_session_route")) {
     return ctx;
   }
   const agentId = resolveSessionAgentId({
