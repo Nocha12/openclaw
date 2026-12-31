@@ -60,12 +60,25 @@ async function dispatchReplyFromConfigWithQueuePolicy(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
-  const routedCtx =
-    readReplySourceInput(inputParams.replyOptions) ||
-    Boolean(inputParams.replyOptions?.internalEventExecution) ||
-    Boolean(inputParams.replyOptions?.scheduledAutomation)
-      ? inputParams.ctx
-      : await maybeApplyBeforeSessionRouteHook(inputParams.ctx, inputParams.cfg);
+  const opts = inputParams.replyOptions;
+  const skipBeforeSessionRoute =
+    Boolean(readReplySourceInput(opts)) ||
+    Boolean(opts?.internalEventExecution) ||
+    Boolean(opts?.scheduledAutomation) ||
+    opts?.abortSignal?.aborted === true ||
+    opts?.turnAdoptionLifecycle?.abortSignal?.aborted === true ||
+    opts?.expectedExistingSessionId !== undefined ||
+    opts?.pinExpectedExistingSession === true ||
+    opts?.requestedSessionId !== undefined ||
+    opts?.resumeRequestedSession === true ||
+    opts?.replyOperation !== undefined ||
+    opts?.expectedActiveReplyOperation !== undefined ||
+    opts?.recordedSessionActivity !== undefined ||
+    opts?.userTurnTranscriptRecorder !== undefined ||
+    opts?.sessionPrincipalTurn === true;
+  const routedCtx = skipBeforeSessionRoute
+    ? inputParams.ctx
+    : await maybeApplyBeforeSessionRouteHook(inputParams.ctx, inputParams.cfg);
   const effectiveInputParams =
     routedCtx === inputParams.ctx ? inputParams : { ...inputParams, ctx: routedCtx };
   const source = await prepareReplySourceInput(

@@ -1,3 +1,4 @@
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
@@ -157,48 +158,26 @@ const FINALIZED_CONTEXT_SCOPE_FIELDS = [
   "NativeDirectUserId",
 ] as const;
 
-export function finalizedContextScopeKey(context: object): string | undefined {
-  const entries: unknown[] = [];
-  for (const key of FINALIZED_CONTEXT_SCOPE_FIELDS) {
-    const descriptor = safeOwnPropertyDescriptor(context, key);
-    if (descriptor === INVALID_SCOPE_VALUE) {
-      return undefined;
-    }
-    if (!descriptor) {
-      entries.push([key, "absent"]);
-      continue;
-    }
-    if (!("value" in descriptor)) {
-      return undefined;
-    }
-    const value = descriptor.value;
-    if (
-      value !== undefined &&
-      value !== null &&
-      typeof value !== "string" &&
-      typeof value !== "number" &&
-      typeof value !== "boolean"
-    ) {
-      return undefined;
-    }
-    entries.push([key, "present", value]);
-  }
-  return stableOwnedScopeKey(entries);
-}
+type FinalizedContextScopeField = (typeof FINALIZED_CONTEXT_SCOPE_FIELDS)[number];
+type ScopeFieldSnapshot =
+  | { state: "absent" }
+  | { state: "present"; value: string | number | boolean | null | undefined };
+
+export type FinalizedContextScopeSnapshot = Readonly<{
+  scopeKey: string;
+  fields: ReadonlyMap<FinalizedContextScopeField, ScopeFieldSnapshot>;
+}>;
 
 function readScopeField(
   context: object,
-  key: (typeof FINALIZED_CONTEXT_SCOPE_FIELDS)[number],
-):
-  | { valid: true; state: "absent" }
-  | { valid: true; state: "present"; value: unknown }
-  | { valid: false } {
+  key: FinalizedContextScopeField,
+): { valid: true; snapshot: ScopeFieldSnapshot } | { valid: false } {
   const descriptor = safeOwnPropertyDescriptor(context, key);
   if (descriptor === INVALID_SCOPE_VALUE) {
     return { valid: false };
   }
   if (!descriptor) {
-    return { valid: true, state: "absent" };
+    return { valid: true, snapshot: { state: "absent" } };
   }
   if (!("value" in descriptor)) {
     return { valid: false };
@@ -213,37 +192,62 @@ function readScopeField(
   ) {
     return { valid: false };
   }
-  return { valid: true, state: "present", value };
+  return { valid: true, snapshot: { state: "present", value } };
 }
 
-export function finalizedContextScopeKeyMatchesForSessionRoute(
-  source: object,
-  target: object,
-): boolean {
-  const sourceSurface = readScopeField(source, "Surface");
-  const sourceProvider = readScopeField(source, "Provider");
-  const sourceTo = readScopeField(source, "To");
-  const sourceFrom = readScopeField(source, "From");
-  if (!sourceSurface.valid || !sourceProvider.valid || !sourceTo.valid || !sourceFrom.valid) {
-    return false;
+export function snapshotFinalizedContextScope(
+  context: object,
+): FinalizedContextScopeSnapshot | undefined {
+  const entries: unknown[] = [];
+  const fields = new Map<FinalizedContextScopeField, ScopeFieldSnapshot>();
+  for (const key of FINALIZED_CONTEXT_SCOPE_FIELDS) {
+    const read = readScopeField(context, key);
+    if (!read.valid) {
+      return undefined;
+    }
+    fields.set(key, read.snapshot);
+    if (read.snapshot.state === "absent") {
+      entries.push([key, "absent"]);
+    } else {
+      entries.push([key, "present", read.snapshot.value]);
+    }
   }
+  const scopeKey = stableOwnedScopeKey(entries);
+  if (scopeKey === undefined) {
+    return undefined;
+  }
+  return { scopeKey, fields };
+}
+
+export function finalizedContextScopeKey(context: object): string | undefined {
+  return snapshotFinalizedContextScope(context)?.scopeKey;
+}
+
+function readSnapshotNonNullish(
+  fields: ReadonlyMap<FinalizedContextScopeField, ScopeFieldSnapshot>,
+  key: FinalizedContextScopeField,
+): string | number | boolean | undefined {
+  const entry = fields.get(key);
+  if (!entry || entry.state === "absent" || entry.value === undefined || entry.value === null) {
+    return undefined;
+  }
+  return entry.value;
+}
+
+export function finalizedContextScopeSnapshotsMatchForSessionRoute(
+  source: FinalizedContextScopeSnapshot,
+  target: FinalizedContextScopeSnapshot,
+): boolean {
   const fallbackChannel =
-    sourceSurface.state === "present" && sourceSurface.value !== undefined
-      ? sourceSurface.value
-      : sourceProvider.state === "present"
-        ? sourceProvider.value
-        : undefined;
+    readSnapshotNonNullish(source.fields, "Surface") ??
+    readSnapshotNonNullish(source.fields, "Provider");
   const fallbackTo =
-    sourceTo.state === "present" && sourceTo.value !== undefined
-      ? sourceTo.value
-      : sourceFrom.state === "present"
-        ? sourceFrom.value
-        : undefined;
+    readSnapshotNonNullish(source.fields, "To") ?? readSnapshotNonNullish(source.fields, "From");
 
   for (const key of FINALIZED_CONTEXT_SCOPE_FIELDS) {
-    const a = readScopeField(source, key);
-    const b = readScopeField(target, key);
-    if (!a.valid || !b.valid) {
+    const a = source.fields.get(key);
+    const b = target.fields.get(key);
+    if (!a || !b) {
       return false;
     }
     if (key === "SessionKey") {
@@ -251,10 +255,13 @@ export function finalizedContextScopeKeyMatchesForSessionRoute(
         a.state !== "present" ||
         b.state !== "present" ||
         typeof a.value !== "string" ||
-        typeof b.value !== "string" ||
-        !a.value.trim() ||
-        !b.value.trim()
+        typeof b.value !== "string"
       ) {
+        return false;
+      }
+      const parsedSource = parseAgentSessionKey(a.value);
+      const parsedTarget = parseAgentSessionKey(b.value);
+      if (!parsedSource || !parsedTarget || parsedSource.agentId !== parsedTarget.agentId) {
         return false;
       }
       continue;
@@ -267,16 +274,22 @@ export function finalizedContextScopeKeyMatchesForSessionRoute(
     }
     if (
       key === "OriginatingChannel" &&
-      (a.state === "absent" || a.value === undefined) &&
+      (a.state === "absent" || a.value === undefined || a.value === null) &&
       b.state === "present" &&
+      b.value !== undefined &&
+      b.value !== null &&
+      fallbackChannel !== undefined &&
       Object.is(b.value, fallbackChannel)
     ) {
       continue;
     }
     if (
       key === "OriginatingTo" &&
-      (a.state === "absent" || a.value === undefined) &&
+      (a.state === "absent" || a.value === undefined || a.value === null) &&
       b.state === "present" &&
+      b.value !== undefined &&
+      b.value !== null &&
+      fallbackTo !== undefined &&
       Object.is(b.value, fallbackTo)
     ) {
       continue;
@@ -284,6 +297,18 @@ export function finalizedContextScopeKeyMatchesForSessionRoute(
     return false;
   }
   return true;
+}
+
+export function finalizedContextScopeKeyMatchesForSessionRoute(
+  source: object,
+  target: object,
+): boolean {
+  const sourceSnapshot = snapshotFinalizedContextScope(source);
+  const targetSnapshot = snapshotFinalizedContextScope(target);
+  if (!sourceSnapshot || !targetSnapshot) {
+    return false;
+  }
+  return finalizedContextScopeSnapshotsMatchForSessionRoute(sourceSnapshot, targetSnapshot);
 }
 
 export function scopedParticipantRef(params: {

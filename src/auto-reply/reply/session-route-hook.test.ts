@@ -3,15 +3,20 @@ import {
   copyConversationBindingRouteFacts,
   withConversationBindingRouteFacts,
 } from "../../channels/conversation-binding-route-facts.js";
+import { finalizedContextScopeKeyMatchesForSessionRoute } from "../../channels/message-access/admission-evidence-scope-key.js";
 import {
   bindHostChannelContextAdmissionEvidence,
   createChannelAdmissionAudit,
   prepareHostChannelContextAdmissionEvidence,
   readChannelContextAdmissionEvidence,
   readChannelContextGatewayContextResolver,
+  rebindChannelContextAdmissionEvidenceForSessionRoute,
   recordChannelIngressResolution,
 } from "../../channels/message-access/admission-evidence.js";
-import { bindChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
+import {
+  bindChildSessionPublication,
+  rebindChildSessionPublicationForSessionRoute,
+} from "../../channels/message-access/child-session-publication.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   attachGatewayLocalUserIngress,
@@ -25,7 +30,11 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
-import { bindRequesterProfile, readChannelOperatorRefusal } from "../requester-profile.js";
+import {
+  bindRequesterProfile,
+  getRequesterProfile,
+  readChannelOperatorRefusal,
+} from "../requester-profile.js";
 import type { FinalizedMsgContext } from "../templating.js";
 import { finalizeInboundContext, isFinalizedInboundContext } from "./inbound-context.js";
 import {
@@ -39,19 +48,78 @@ afterEach(() => {
 });
 
 function registerBeforeSessionRouteHook(
-  handler: (event: { sessionKey: string }) => Promise<{ sessionKeyOverride?: string } | undefined>,
+  handler: (event: {
+    sessionKey: string;
+  }) => Promise<{ sessionKeyOverride?: string; projectId?: unknown } | undefined>,
   priority = 0,
   registry = createEmptyPluginRegistry(),
 ) {
   registry.typedHooks.push({
     pluginId: "test-router",
     hookName: "before_session_route",
-    handler,
+    handler: handler as never,
     priority,
     source: "test",
   });
   initializeGlobalHookRunner(registry);
   return registry;
+}
+
+function makeAdmittedContext(overrides: Record<string, unknown> = {}) {
+  const ctx = finalizeInboundContext({
+    SessionKey: "agent:main:main",
+    Body: "route me",
+    Provider: "telegram",
+    Surface: "telegram",
+    AccountId: "default",
+    SenderId: "u-1",
+    To: "telegram:123",
+    From: "telegram:u-1",
+    ChatType: "direct",
+    ...overrides,
+  }) as FinalizedMsgContext;
+
+  const audit = createChannelAdmissionAudit({ enabled: true });
+  const fakeGateway = { channelAdmissionAudit: audit } as never;
+  const resolver = () => fakeGateway;
+  const owner = {
+    channelId: "telegram",
+    isLive: () => true,
+    resolveGatewayContext: resolver,
+  };
+  const ingress = recordChannelIngressResolution({
+    result: {
+      ingress: { admission: "dispatch" },
+      state: {
+        accountId: "default",
+        channelId: "telegram",
+        conversationKind: "direct",
+        event: "message",
+        routeFacts: [],
+      },
+    } as never,
+    owner,
+    channelId: "telegram",
+    accountId: "default",
+    rawPrincipalRef: "u-1",
+    participantOutcomeAffecting: true,
+    identifierAuthentication: "affected",
+    scope: {
+      conversation: { kind: "direct", id: "123" },
+      contextBinding: {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        inboundEventKind: "user_request",
+      },
+    } as never,
+  });
+  const { preparation } = prepareHostChannelContextAdmissionEvidence({
+    owner,
+    channelId: "telegram",
+    ingress,
+  });
+  bindHostChannelContextAdmissionEvidence({ context: ctx, preparation });
+  return { ctx, resolver };
 }
 
 describe("sanitizeSessionRouteOverride", () => {
@@ -76,17 +144,34 @@ describe("sanitizeSessionRouteOverride", () => {
   });
 
   it.each([
+    "agent:main::subagent:abc",
+    "agent:main::cron:job1",
+    "agent:main::acp:worker1",
+    "agent:main::harness:run1",
+    "agent:main::dashboard:incognito-tmp1",
+    "agent:main::project:demo",
+    "agent:main:project:demo:",
     "agent:main:subagent:abc",
+    "agent:main:project:subagent:abc",
     "agent:main:cron:job1",
+    "agent:main:hook",
     "agent:main:hook:webhook1",
     "agent:main:acp:worker1",
+    "agent:main:acp-bridge:1",
     "agent:main:harness:run1",
+    "agent:main:incognito",
     "agent:main:incognito:tmp1",
     "agent:main:dashboard:incognito-tmp1",
     "agent:main:internal-session-effects:fx1",
     "agent:main:dashboard:view1",
+    "agent:main:node:1",
+    "agent:main:heartbeat",
+    "agent:main:active-memory:0123456789ab",
+    "agent:main:boot",
+    "agent:main:global",
+    "agent:main:sessions",
     "agent:main:project:bad space",
-  ])("rejects reserved scope or invalid override %s", (override) => {
+  ])("rejects reserved, malformed, or invalid override %s", (override) => {
     expect(
       sanitizeSessionRouteOverride({
         agentId: "main",
@@ -150,29 +235,39 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
 
   it.each([
     "agent:main:cron:job1",
+    "cron:job1",
     "agent:main:subagent:abc",
     "agent:main:acp:worker1",
+    "agent:main:acp-bridge:1",
     "agent:main:harness:run1",
     "agent:main:incognito:tmp1",
     "agent:main:dashboard:incognito-tmp1",
     "agent:main:internal-session-effects:fx1",
+    "AGENT:main:INTERNAL-SESSION-EFFECTS:fx1",
     "agent:main:dashboard:view1",
     "agent:main:hook:webhook1",
-  ])("skips reserved source session key %s without invoking hook", async (sessionKey) => {
-    const handler = vi.fn(async () => ({ sessionKeyOverride: "agent:main:project:demo" }));
-    registerBeforeSessionRouteHook(handler);
-    const ctx = {
-      SessionKey: sessionKey,
-      Body: "hello",
-      Provider: "telegram",
-    } as FinalizedMsgContext;
+    "hook:gmail:123",
+    "agent:main:heartbeat",
+    "agent:main:node:1",
+    "agent:main::malformed",
+  ])(
+    "skips reserved or malformed source session key %s without invoking hook",
+    async (sessionKey) => {
+      const handler = vi.fn(async () => ({ sessionKeyOverride: "agent:main:project:demo" }));
+      registerBeforeSessionRouteHook(handler);
+      const ctx = {
+        SessionKey: sessionKey,
+        Body: "hello",
+        Provider: "telegram",
+      } as FinalizedMsgContext;
 
-    const result = await maybeApplyBeforeSessionRouteHook(ctx, {} as OpenClawConfig);
-    expect(result).toBe(ctx);
-    expect(handler).not.toHaveBeenCalled();
-  });
+      const result = await maybeApplyBeforeSessionRouteHook(ctx, {} as OpenClawConfig);
+      expect(result).toBe(ctx);
+      expect(handler).not.toHaveBeenCalled();
+    },
+  );
 
-  it("skips internal turns, non-external provenance, command targets, and plugin bindings", async () => {
+  it("skips internal turns, sessions_send relays, operator refusals, command targets, and non-none bindings", async () => {
     const handler = vi.fn(async () => ({ sessionKeyOverride: "agent:main:project:demo" }));
     registerBeforeSessionRouteHook(handler);
 
@@ -196,6 +291,33 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
       await maybeApplyBeforeSessionRouteHook(internalProvenanceCtx, {} as OpenClawConfig),
     ).toBe(internalProvenanceCtx);
 
+    const relayedTurnCtx = {
+      SessionKey: "agent:main:main",
+      Body: "relayed",
+      Provider: "telegram",
+      InputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+    } as FinalizedMsgContext;
+    expect(await maybeApplyBeforeSessionRouteHook(relayedTurnCtx, {} as OpenClawConfig)).toBe(
+      relayedTurnCtx,
+    );
+
+    const refusedOperatorCtx = {
+      SessionKey: "agent:main:main",
+      Body: "denied",
+      Provider: "telegram",
+      SenderId: "u-1",
+    } as FinalizedMsgContext;
+    bindRequesterProfile(refusedOperatorCtx, {
+      id: "profile-denied",
+      displayName: "Denied",
+      operatorAuthority: { state: "denied", refusal: "access-ended" },
+      isCurrent: () => false,
+    });
+    expect(readChannelOperatorRefusal(refusedOperatorCtx)).toBeDefined();
+    expect(await maybeApplyBeforeSessionRouteHook(refusedOperatorCtx, {} as OpenClawConfig)).toBe(
+      refusedOperatorCtx,
+    );
+
     const commandTargetCtx = {
       SessionKey: "agent:main:main",
       CommandSource: "native",
@@ -205,6 +327,23 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
     } as FinalizedMsgContext;
     expect(await maybeApplyBeforeSessionRouteHook(commandTargetCtx, {} as OpenClawConfig)).toBe(
       commandTargetCtx,
+    );
+
+    const routeWithUnavailableBinding = withConversationBindingRouteFacts(
+      { sessionKey: "agent:main:main", agentId: "main" },
+      { kind: "unavailable" },
+      "main",
+      { channel: "telegram", accountId: "default", conversationId: "c1" },
+    );
+    const unavailableBoundCtx = {
+      SessionKey: "agent:main:main",
+      AgentId: "main",
+      Body: "hello",
+      Provider: "telegram",
+    } as FinalizedMsgContext;
+    copyConversationBindingRouteFacts(routeWithUnavailableBinding, unavailableBoundCtx);
+    expect(await maybeApplyBeforeSessionRouteHook(unavailableBoundCtx, {} as OpenClawConfig)).toBe(
+      unavailableBoundCtx,
     );
 
     const routeWithPluginBinding = withConversationBindingRouteFacts(
@@ -239,71 +378,17 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("preserves finalized marker, admission evidence, local ingress, child publication, and requester refusal", async () => {
+  it("preserves finalized marker, admission evidence, local ingress, child publication, and active requester profile", async () => {
     registerBeforeSessionRouteHook(async () => ({
       sessionKeyOverride: "agent:main:project:demo",
     }));
 
-    const ctx = finalizeInboundContext({
-      SessionKey: "agent:main:main",
-      Body: "route me",
-      Provider: "telegram",
-      Surface: "telegram",
-      AccountId: "default",
-      SenderId: "u-1",
-      To: "telegram:123",
-      From: "telegram:u-1",
-      ChatType: "direct",
-    }) as FinalizedMsgContext;
-
-    // Bind requester refusal while OriginatingChannel is still undefined to test 5-tuple preservation.
+    const { ctx, resolver } = makeAdmittedContext();
     bindRequesterProfile(ctx, {
       id: "profile-1",
       displayName: "Operator",
-      operatorAuthority: { state: "denied", refusal: "access-ended" },
-      isCurrent: () => false,
+      isCurrent: () => true,
     });
-
-    const audit = createChannelAdmissionAudit({ enabled: true });
-    const fakeGateway = { channelAdmissionAudit: audit } as never;
-    const resolver = () => fakeGateway;
-    const owner = {
-      channelId: "telegram",
-      isLive: () => true,
-      resolveGatewayContext: resolver,
-    };
-    const ingress = recordChannelIngressResolution({
-      result: {
-        ingress: { admission: "dispatch" },
-        state: {
-          accountId: "default",
-          channelId: "telegram",
-          conversationKind: "direct",
-          event: "message",
-          routeFacts: [],
-        },
-      } as never,
-      owner,
-      channelId: "telegram",
-      accountId: "default",
-      rawPrincipalRef: "u-1",
-      participantOutcomeAffecting: true,
-      identifierAuthentication: "affected",
-      scope: {
-        conversation: { kind: "direct", id: "123" },
-        contextBinding: {
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          inboundEventKind: "user_request",
-        },
-      } as never,
-    });
-    const { preparation } = prepareHostChannelContextAdmissionEvidence({
-      owner,
-      channelId: "telegram",
-      ingress,
-    });
-    bindHostChannelContextAdmissionEvidence({ context: ctx, preparation });
     const originalEvidence = readChannelContextAdmissionEvidence(ctx);
     expect(originalEvidence).toBeDefined();
     expect(readChannelContextGatewayContextResolver(ctx)).toBe(resolver);
@@ -321,7 +406,8 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
     expect(readChannelContextAdmissionEvidence(routed)).toBe(originalEvidence);
     expect(readChannelContextGatewayContextResolver(routed)).toBe(resolver);
     expect(getGatewayLocalUserIngress(routed)).toBe(localIngress);
-    expect(readChannelOperatorRefusal(routed)).toBeDefined();
+    expect(getRequesterProfile(routed)?.id).toBe("profile-1");
+
     const pubSymbol = Object.getOwnPropertySymbols(routed).find((s) =>
       String(s).includes("childSessionPublication"),
     );
@@ -331,20 +417,93 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
     ).toBe("agent:main:project:demo");
   });
 
-  it("ignores whitespace-only sessionKeyOverride from earlier hooks so a later hook wins", async () => {
+  it("preserves admission evidence when Surface/To are null and never backfills null", async () => {
+    registerBeforeSessionRouteHook(async () => ({
+      sessionKeyOverride: "agent:main:project:demo",
+    }));
+
+    const { ctx, resolver } = makeAdmittedContext({
+      Surface: null,
+      Provider: "telegram",
+      To: null,
+      From: "telegram:u-1",
+    });
+    const originalEvidence = readChannelContextAdmissionEvidence(ctx);
+    const routed = await maybeApplyBeforeSessionRouteHook(ctx, {} as OpenClawConfig);
+    expect(routed.OriginatingChannel).toBe("telegram");
+    expect(routed.OriginatingTo).toBe("telegram:u-1");
+    expect(readChannelContextAdmissionEvidence(routed)).toBe(originalEvidence);
+    expect(readChannelContextGatewayContextResolver(routed)).toBe(resolver);
+
+    const nullFallbackCtx = {
+      SessionKey: "agent:main:main",
+      Body: "hello",
+      Surface: null,
+      Provider: null,
+      To: null,
+      From: null,
+    } as unknown as FinalizedMsgContext;
+    const routedNull = await maybeApplyBeforeSessionRouteHook(
+      nullFallbackCtx,
+      {} as OpenClawConfig,
+    );
+    expect(routedNull.SessionKey).toBe("agent:main:project:demo");
+    expect(routedNull.OriginatingChannel).toBeUndefined();
+    expect(routedNull.OriginatingTo).toBeUndefined();
+  });
+
+  it("enforces same-agent, single-pass proxy reads, and incognito defense-in-depth in helper exports", () => {
+    expect(
+      finalizedContextScopeKeyMatchesForSessionRoute(
+        { SessionKey: "agent:main:main", Provider: "telegram" },
+        { SessionKey: "agent:other:project:demo", Provider: "telegram" },
+      ),
+    ).toBe(false);
+
+    const { ctx } = makeAdmittedContext();
+    const target = { ...ctx, SessionKey: "agent:main:project:demo" };
+    let targetSessionKeyReads = 0;
+    const targetProxy = new Proxy(target, {
+      getOwnPropertyDescriptor(obj, prop) {
+        if (prop === "SessionKey") {
+          targetSessionKeyReads += 1;
+        }
+        return Reflect.getOwnPropertyDescriptor(obj, prop);
+      },
+    });
+    rebindChannelContextAdmissionEvidenceForSessionRoute(ctx, targetProxy);
+    expect(targetSessionKeyReads).toBe(1);
+
+    const incognitoHost: Record<symbol, unknown> = {};
+    bindChildSessionPublication(incognitoHost, "agent:main:dashboard:incognito-1", () => {});
+    rebindChildSessionPublicationForSessionRoute(incognitoHost, "agent:main:project:demo");
+    const pubSym = Object.getOwnPropertySymbols(incognitoHost)[0]!;
+    expect((incognitoHost[pubSym] as { requesterSessionKey: string }).requesterSessionKey).toBe(
+      "agent:main:dashboard:incognito-1",
+    );
+
+    const crossAgentHost: Record<symbol, unknown> = {};
+    bindChildSessionPublication(crossAgentHost, "agent:main:main", () => {});
+    rebindChildSessionPublicationForSessionRoute(crossAgentHost, "agent:other:project:demo");
+    expect((crossAgentHost[pubSym] as { requesterSessionKey: string }).requesterSessionKey).toBe(
+      "agent:main:main",
+    );
+  });
+
+  it("ignores blank overrides and non-string fields from earlier hooks without throwing", async () => {
     const registry = createEmptyPluginRegistry();
     registry.typedHooks.push(
       {
         pluginId: "blank-router",
         hookName: "before_session_route",
-        handler: async () => ({ sessionKeyOverride: "   " }),
+        handler: async () => ({ sessionKeyOverride: "   ", projectId: 123 as never }),
         priority: 10,
         source: "test",
       },
       {
         pluginId: "real-router",
         hookName: "before_session_route",
-        handler: async () => ({ sessionKeyOverride: "agent:main:project:demo" }),
+        handler: async () => ({ sessionKeyOverride: "agent:main:project:demo", projectId: "demo" }),
         priority: 0,
         source: "test",
       },

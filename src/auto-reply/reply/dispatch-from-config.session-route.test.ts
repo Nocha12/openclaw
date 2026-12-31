@@ -81,3 +81,29 @@ it("does not move internalEventExecution turns", async () => {
   expect(dispatched).toEqual([]);
   expect(resolvedKeys).toEqual([mainKey]);
 });
+
+it("does not move turns whose abortSignal is already aborted", async () => {
+  const { harness, ctx, routed } = await createRouteHarness("route-aborted", projectKey);
+  const controller = new AbortController();
+  controller.abort();
+  await harness.invoke(ctx, { abortSignal: controller.signal }, async () => undefined);
+  expect(routed).toEqual([]);
+});
+
+it("does not move sessionPrincipalTurn inputs", async () => {
+  const { harness, ctx, routed, dispatched } = await createRouteHarness(
+    "route-principal",
+    projectKey,
+  );
+  await harness.invoke(ctx, { sessionPrincipalTurn: true });
+  expect(routed).toEqual([]);
+  expect(dispatched.map(([key]) => key)).toEqual([mainKey]);
+});
+
+it("does not move turns that pin expectedExistingSessionId", async () => {
+  const { harness, ctx, routed } = await createRouteHarness("route-pinned", projectKey);
+  await expect(harness.invoke(ctx, { expectedExistingSessionId: "sess-123" })).rejects.toThrow(
+    /agent:main:main/,
+  );
+  expect(routed).toEqual([]);
+});

@@ -3,42 +3,60 @@ import { readConversationBindingRouteFacts } from "../../channels/conversation-b
 import { rebindChannelContextAdmissionEvidenceForSessionRoute } from "../../channels/message-access/admission-evidence.js";
 import { rebindChildSessionPublicationForSessionRoute } from "../../channels/message-access/child-session-publication.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
+import { isSyntheticSessionMaintenanceKey } from "../../config/sessions/store-maintenance-activity.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { transferGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { getGlobalHookRunnerRegistry } from "../../plugins/hook-runner-global-state.js";
 import { getGlobalHookRunner, getGlobalPluginRegistry } from "../../plugins/hook-runner-global.js";
 import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { isExternalHookSession } from "../../security/external-content-source.js";
 import { isAgentHarnessSessionKey } from "../../sessions/agent-harness-session-key.js";
 import {
   isAcpSessionKey,
   isCronRunSessionKey,
   isCronSessionKey,
   isDashboardSessionKey,
+  isDreamingNarrativeSessionStoreKey,
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../../sessions/session-key-utils.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { isReservedGitHubPublicationSessionKey } from "../../shared/session-list-visibility.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
-import { hasBoundRequesterProfile } from "../requester-profile.js";
+import { hasBoundRequesterProfile, readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedMsgContext } from "../templating.js";
 import { copyFinalizedInboundContextMarker } from "./inbound-context.js";
+import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 
-const VALID_OVERRIDE_RE = /^agent:[a-z0-9_-]+:[a-z0-9:_-]{1,120}$/;
-const RESERVED_SCOPE_SEGMENT_RE = /:(?:hook|incognito):/i;
+const VALID_OVERRIDE_RE = /^agent:[a-z0-9_-]+:[a-z0-9_-]+(?::[a-z0-9_-]+)*$/;
+const MAX_OVERRIDE_REST_LEN = 120;
+const RESERVED_SCOPE_SEGMENT_RE =
+  /(?:^|:)(?:subagent|cron|hook|incognito|acp|acp-bridge|harness|dashboard|internal-session-effects|node|heartbeat|active-memory)(?::|$)/i;
+const RESERVED_OVERRIDE_TAIL_RE = /(?:^|:)(?:boot|global|sessions)(?::|$)/i;
 
-function isReservedSessionRouteKey(sessionKey: string): boolean {
+function isReservedSessionRouteKey(sessionKey: string, opts?: { isOverride?: boolean }): boolean {
+  const normalized = sessionKey.trim().toLowerCase();
+  if (!normalized) {
+    return true;
+  }
   return (
-    RESERVED_SCOPE_SEGMENT_RE.test(sessionKey) ||
-    isSubagentSessionKey(sessionKey) ||
-    isCronSessionKey(sessionKey) ||
-    isCronRunSessionKey(sessionKey) ||
-    isOneShotRunSessionKey(sessionKey) ||
-    isAcpSessionKey(sessionKey) ||
-    isAgentHarnessSessionKey(sessionKey) ||
-    isIncognitoSessionKey(sessionKey) ||
-    isInternalSessionEffectsKey(sessionKey) ||
-    isDashboardSessionKey(sessionKey)
+    RESERVED_SCOPE_SEGMENT_RE.test(normalized) ||
+    (opts?.isOverride === true && RESERVED_OVERRIDE_TAIL_RE.test(normalized)) ||
+    isSubagentSessionKey(normalized) ||
+    isCronSessionKey(normalized) ||
+    isCronRunSessionKey(normalized) ||
+    isOneShotRunSessionKey(normalized) ||
+    isAcpSessionKey(normalized) ||
+    isAgentHarnessSessionKey(normalized) ||
+    isIncognitoSessionKey(normalized) ||
+    isInternalSessionEffectsKey(normalized) ||
+    isDashboardSessionKey(normalized) ||
+    isSyntheticSessionMaintenanceKey(normalized) ||
+    isExternalHookSession(normalized) ||
+    isDreamingNarrativeSessionStoreKey(normalized) ||
+    isReservedGitHubPublicationSessionKey(normalized)
   );
 }
 
@@ -48,17 +66,19 @@ export function sanitizeSessionRouteOverride(params: {
   override?: string;
 }): string | undefined {
   const candidate = params.override?.trim().toLowerCase();
-  if (!candidate) {
+  if (!candidate || !VALID_OVERRIDE_RE.test(candidate)) {
     return undefined;
   }
-  if (!VALID_OVERRIDE_RE.test(candidate)) {
+  const normalizedAgentId = params.agentId.trim().toLowerCase();
+  const parsed = parseAgentSessionKey(candidate);
+  if (
+    !parsed ||
+    parsed.agentId !== normalizedAgentId ||
+    parsed.rest.length > MAX_OVERRIDE_REST_LEN
+  ) {
     return undefined;
   }
-  const expectedPrefix = `agent:${params.agentId.trim().toLowerCase()}:`;
-  if (!candidate.startsWith(expectedPrefix)) {
-    return undefined;
-  }
-  if (isReservedSessionRouteKey(candidate)) {
+  if (isReservedSessionRouteKey(candidate, { isOverride: true })) {
     return undefined;
   }
   if (candidate === params.currentSessionKey.trim().toLowerCase()) {
@@ -91,8 +111,12 @@ export async function maybeApplyBeforeSessionRouteHook(
 ): Promise<FinalizedMsgContext> {
   if (
     ctx.InternalTurnSource !== undefined ||
-    (ctx.InputProvenance !== undefined && ctx.InputProvenance.kind !== "external_user")
+    (ctx.InputProvenance !== undefined &&
+      (ctx.InputProvenance.kind !== "external_user" || Boolean(ctx.InputProvenance.sourceTool)))
   ) {
+    return ctx;
+  }
+  if (readChannelOperatorRefusal(ctx) !== undefined) {
     return ctx;
   }
   if (
@@ -103,11 +127,15 @@ export async function maybeApplyBeforeSessionRouteHook(
     return ctx;
   }
   const bindingFacts = readConversationBindingRouteFacts(ctx);
-  if (bindingFacts?.kind === "plugin" || bindingFacts?.kind === "agent") {
+  if (bindingFacts !== undefined && bindingFacts.kind !== "none") {
     return ctx;
   }
   const rawSessionKey = typeof ctx.SessionKey === "string" ? ctx.SessionKey.trim() : "";
-  if (!rawSessionKey || isReservedSessionRouteKey(rawSessionKey)) {
+  if (
+    !rawSessionKey ||
+    (rawSessionKey.toLowerCase().startsWith("agent:") && !parseAgentSessionKey(rawSessionKey)) ||
+    isReservedSessionRouteKey(rawSessionKey)
+  ) {
     return ctx;
   }
   if (!hasRegisteredBeforeSessionRouteHook()) {
@@ -117,12 +145,23 @@ export async function maybeApplyBeforeSessionRouteHook(
   if (!hookRunner?.hasHooks("before_session_route")) {
     return ctx;
   }
+  if (bindingFacts === undefined) {
+    try {
+      const liveBinding = await resolveDispatchConversationBinding(cfg, ctx);
+      if (liveBinding !== null) {
+        return ctx;
+      }
+    } catch {
+      return ctx;
+    }
+  }
   const agentId = resolveSessionAgentId({
     sessionKey: rawSessionKey,
     config: cfg,
     fallbackAgentId: (ctx as { AgentId?: string }).AgentId,
   });
   const channel = ctx.Surface ?? ctx.Provider;
+  const fallbackTo = ctx.To ?? ctx.From;
   const content =
     typeof ctx.BodyForCommands === "string" && ctx.BodyForCommands.trim()
       ? ctx.BodyForCommands
@@ -161,16 +200,14 @@ export async function maybeApplyBeforeSessionRouteHook(
       return ctx;
     }
     const preserveRequesterBinding =
-      ctx.OriginatingChannel === undefined && hasBoundRequesterProfile(ctx);
+      ctx.OriginatingChannel == null && hasBoundRequesterProfile(ctx);
     const routedCtx: FinalizedMsgContext = {
       ...ctx,
       SessionKey: override,
-      ...(ctx.OriginatingChannel === undefined && !preserveRequesterBinding && channel !== undefined
+      ...(ctx.OriginatingChannel == null && !preserveRequesterBinding && channel != null
         ? { OriginatingChannel: channel as FinalizedMsgContext["OriginatingChannel"] }
         : {}),
-      ...(ctx.OriginatingTo === undefined && (ctx.To ?? ctx.From) !== undefined
-        ? { OriginatingTo: ctx.To ?? ctx.From }
-        : {}),
+      ...(ctx.OriginatingTo == null && fallbackTo != null ? { OriginatingTo: fallbackTo } : {}),
     };
     rebindChannelContextAdmissionEvidenceForSessionRoute(ctx, routedCtx);
     rebindChildSessionPublicationForSessionRoute(routedCtx, override);

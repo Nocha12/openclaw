@@ -1,6 +1,6 @@
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { ChannelRunAuthorizationError } from "./run-authorization-error.js";
 
 const PUBLICATION = Symbol("openclaw.childSessionPublication");
@@ -19,6 +19,17 @@ export class ChildSessionPublication {
 
   rebindForSessionRoute(nextRequesterSessionKey: string): ChildSessionPublication {
     if (this.#run || this.#preparation) {
+      return this;
+    }
+    if (
+      isIncognitoSessionKey(this.requesterSessionKey) ||
+      isIncognitoSessionKey(nextRequesterSessionKey)
+    ) {
+      return this;
+    }
+    const currentParsed = parseAgentSessionKey(this.requesterSessionKey);
+    const nextParsed = parseAgentSessionKey(nextRequesterSessionKey);
+    if (!currentParsed || !nextParsed || currentParsed.agentId !== nextParsed.agentId) {
       return this;
     }
     return new ChildSessionPublication(

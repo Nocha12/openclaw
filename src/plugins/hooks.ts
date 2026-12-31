@@ -1038,11 +1038,15 @@ export function createHookRunner(
 
   return {
     runBeforeSessionRoute: bindModifyingHook("before_session_route", {
-      mergeResults: (acc, next) => ({
-        sessionKeyOverride:
-          acc?.sessionKeyOverride?.trim() || next.sessionKeyOverride?.trim() || undefined,
-        projectId: acc?.projectId?.trim() || next.projectId?.trim() || undefined,
-      }),
+      mergeResults: (acc, next) => {
+        const trimText = (value: unknown): string =>
+          typeof value === "string" ? value.trim() : "";
+        return {
+          sessionKeyOverride:
+            trimText(acc?.sessionKeyOverride) || trimText(next.sessionKeyOverride) || undefined,
+          projectId: trimText(acc?.projectId) || trimText(next.projectId) || undefined,
+        };
+      },
     }),
     runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
       mergeResults: (acc, next) => ({
