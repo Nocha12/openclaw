@@ -186,6 +186,106 @@ export function finalizedContextScopeKey(context: object): string | undefined {
   return stableOwnedScopeKey(entries);
 }
 
+function readScopeField(
+  context: object,
+  key: (typeof FINALIZED_CONTEXT_SCOPE_FIELDS)[number],
+):
+  | { valid: true; state: "absent" }
+  | { valid: true; state: "present"; value: unknown }
+  | { valid: false } {
+  const descriptor = safeOwnPropertyDescriptor(context, key);
+  if (descriptor === INVALID_SCOPE_VALUE) {
+    return { valid: false };
+  }
+  if (!descriptor) {
+    return { valid: true, state: "absent" };
+  }
+  if (!("value" in descriptor)) {
+    return { valid: false };
+  }
+  const value = descriptor.value;
+  if (
+    value !== undefined &&
+    value !== null &&
+    typeof value !== "string" &&
+    typeof value !== "number" &&
+    typeof value !== "boolean"
+  ) {
+    return { valid: false };
+  }
+  return { valid: true, state: "present", value };
+}
+
+export function finalizedContextScopeKeyMatchesForSessionRoute(
+  source: object,
+  target: object,
+): boolean {
+  const sourceSurface = readScopeField(source, "Surface");
+  const sourceProvider = readScopeField(source, "Provider");
+  const sourceTo = readScopeField(source, "To");
+  const sourceFrom = readScopeField(source, "From");
+  if (!sourceSurface.valid || !sourceProvider.valid || !sourceTo.valid || !sourceFrom.valid) {
+    return false;
+  }
+  const fallbackChannel =
+    sourceSurface.state === "present" && sourceSurface.value !== undefined
+      ? sourceSurface.value
+      : sourceProvider.state === "present"
+        ? sourceProvider.value
+        : undefined;
+  const fallbackTo =
+    sourceTo.state === "present" && sourceTo.value !== undefined
+      ? sourceTo.value
+      : sourceFrom.state === "present"
+        ? sourceFrom.value
+        : undefined;
+
+  for (const key of FINALIZED_CONTEXT_SCOPE_FIELDS) {
+    const a = readScopeField(source, key);
+    const b = readScopeField(target, key);
+    if (!a.valid || !b.valid) {
+      return false;
+    }
+    if (key === "SessionKey") {
+      if (
+        a.state !== "present" ||
+        b.state !== "present" ||
+        typeof a.value !== "string" ||
+        typeof b.value !== "string" ||
+        !a.value.trim() ||
+        !b.value.trim()
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (
+      a.state === b.state &&
+      (a.state === "absent" || Object.is(a.value, (b as { value: unknown }).value))
+    ) {
+      continue;
+    }
+    if (
+      key === "OriginatingChannel" &&
+      (a.state === "absent" || a.value === undefined) &&
+      b.state === "present" &&
+      Object.is(b.value, fallbackChannel)
+    ) {
+      continue;
+    }
+    if (
+      key === "OriginatingTo" &&
+      (a.state === "absent" || a.value === undefined) &&
+      b.state === "present" &&
+      Object.is(b.value, fallbackTo)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export function scopedParticipantRef(params: {
   channelId: string;
   accountId?: string;

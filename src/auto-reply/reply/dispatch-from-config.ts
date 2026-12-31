@@ -60,9 +60,12 @@ async function dispatchReplyFromConfigWithQueuePolicy(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
-  const routedCtx = readReplySourceInput(inputParams.replyOptions)
-    ? inputParams.ctx
-    : await maybeApplyBeforeSessionRouteHook(inputParams.ctx, inputParams.cfg);
+  const routedCtx =
+    readReplySourceInput(inputParams.replyOptions) ||
+    Boolean(inputParams.replyOptions?.internalEventExecution) ||
+    Boolean(inputParams.replyOptions?.scheduledAutomation)
+      ? inputParams.ctx
+      : await maybeApplyBeforeSessionRouteHook(inputParams.ctx, inputParams.cfg);
   const effectiveInputParams =
     routedCtx === inputParams.ctx ? inputParams : { ...inputParams, ctx: routedCtx };
   const source = await prepareReplySourceInput(

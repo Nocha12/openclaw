@@ -62,3 +62,22 @@ it("does not move input whose session source is already admitted", async () => {
   expect(routed).toEqual([]);
   expect(dispatched.map(([key]) => key)).toEqual([mainKey]);
 });
+
+it("does not move internalEventExecution turns", async () => {
+  const { harness, ctx, routed, dispatched } = await createRouteHarness(
+    "route-internal",
+    projectKey,
+  );
+  const resolvedKeys: Array<string | undefined> = [];
+  await harness.invoke(
+    ctx,
+    { internalEventExecution: { kind: "event" } as never },
+    async (resolvedCtx) => {
+      resolvedKeys.push(resolvedCtx.SessionKey);
+      return undefined;
+    },
+  );
+  expect(routed).toEqual([]);
+  expect(dispatched).toEqual([]);
+  expect(resolvedKeys).toEqual([mainKey]);
+});

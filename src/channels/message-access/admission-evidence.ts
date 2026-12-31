@@ -6,6 +6,7 @@ import {
 } from "./admission-decision-receipt.js";
 import {
   finalizedContextScopeKey,
+  finalizedContextScopeKeyMatchesForSessionRoute,
   ownDataValue,
   publicResultScopeKey,
   scopedParticipantRef,
@@ -477,6 +478,37 @@ export function copyChannelParticipantAdmissionEvidence(source: object, target: 
     scope: targetScope,
     evidence: safeEvidence,
     resolver: sameScope && !resolverConflict ? original.resolver : undefined,
+    resolverConflict,
+  });
+}
+
+export function rebindChannelContextAdmissionEvidenceForSessionRoute(
+  source: object,
+  target: object,
+): void {
+  const original = readContextAdmission(source);
+  if (!original) {
+    return;
+  }
+  const sourceScope = finalizedContextScopeKey(source);
+  const targetScope = finalizedContextScopeKey(target);
+  const canRebind =
+    original.scope !== undefined &&
+    sourceScope === original.scope &&
+    targetScope !== undefined &&
+    finalizedContextScopeKeyMatchesForSessionRoute(source, target);
+  const safeEvidence =
+    canRebind && activePayload(original.evidence, Date.now()) !== undefined
+      ? original.evidence
+      : unknownChannelAdmissionEvidence(AdmissionEvidence.read(original.evidence)?.audit);
+  const current = readContextAdmission(target);
+  const resolverConflict =
+    current?.resolverConflict === true ||
+    Boolean(current?.resolver && original.resolver && current.resolver !== original.resolver);
+  writeContextAdmission(target, {
+    scope: targetScope,
+    evidence: safeEvidence,
+    resolver: canRebind && !resolverConflict ? original.resolver : undefined,
     resolverConflict,
   });
 }

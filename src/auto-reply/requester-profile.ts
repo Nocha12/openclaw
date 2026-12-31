@@ -103,6 +103,12 @@ export function bindRequesterProfile(context: MsgContext, profile: PreparedReque
   Object.assign(context, { [REQUESTER_PROFILE]: new RequesterProfile(context, profile) });
 }
 
+export function hasBoundRequesterProfile(context: MsgContext): boolean {
+  return (
+    RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false) !== undefined
+  );
+}
+
 export function getRequesterProfile(context: MsgContext): PreparedRequesterProfile | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
   return identity && "id" in identity ? identity : undefined;

@@ -17,6 +17,18 @@ export class ChildSessionPublication {
     private readonly publicAudience = true,
   ) {}
 
+  rebindForSessionRoute(nextRequesterSessionKey: string): ChildSessionPublication {
+    if (this.#run || this.#preparation) {
+      return this;
+    }
+    return new ChildSessionPublication(
+      nextRequesterSessionKey,
+      this.assertSourceCurrent,
+      this.prepareSource,
+      this.publicAudience,
+    );
+  }
+
   prepare(): Promise<void> {
     return (this.#preparation ??= this.prepareSourceAuthorization());
   }
@@ -110,6 +122,18 @@ export function bindChildSessionPublication(
       publicAudience,
     ),
   });
+}
+
+export function rebindChildSessionPublicationForSessionRoute(
+  context: object,
+  nextRequesterSessionKey: string,
+): void {
+  const publication: unknown = Reflect.get(context, PUBLICATION);
+  if (publication instanceof ChildSessionPublication) {
+    Object.assign(context, {
+      [PUBLICATION]: publication.rebindForSessionRoute(nextRequesterSessionKey),
+    });
+  }
 }
 
 export async function prepareChildSessionPublication(context: object): Promise<void> {

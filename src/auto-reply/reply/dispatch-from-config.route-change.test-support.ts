@@ -218,6 +218,7 @@ export async function createHookHarness(params: {
   const invoke = (
     ctx: Awaited<ReturnType<typeof buildContext>>,
     replyOptions?: InternalGetReplyOptions,
+    replyResolver?: (resolvedCtx: { SessionKey?: string }) => Promise<undefined>,
   ) =>
     (pendingDispatch = (async () => {
       const dispatcher = createReplyDispatcher({
@@ -232,9 +233,11 @@ export async function createHookHarness(params: {
             cfg,
             dispatcher,
             ...(replyOptions ? { replyOptions } : {}),
-            replyResolver: async () => {
-              throw new Error("The registered dispatch hook was not selected");
-            },
+            replyResolver:
+              replyResolver ??
+              (async () => {
+                throw new Error("The registered dispatch hook was not selected");
+              }),
           }),
         );
       } finally {
