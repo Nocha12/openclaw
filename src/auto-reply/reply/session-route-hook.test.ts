@@ -170,6 +170,10 @@ describe("sanitizeSessionRouteOverride", () => {
     "agent:main:boot",
     "agent:main:global",
     "agent:main:sessions",
+    "agent:main:agent:other:main",
+    "agent:main:project:agent:other",
+    "agent:main:explicit:sess1",
+    "agent:main:unknown",
     "agent:main:project:bad space",
   ])("rejects reserved, malformed, or invalid override %s", (override) => {
     expect(
@@ -250,6 +254,15 @@ describe("maybeApplyBeforeSessionRouteHook", () => {
     "agent:main:heartbeat",
     "agent:main:node:1",
     "agent:main::malformed",
+    "global",
+    "unknown",
+    "main",
+    "telegram:direct:123",
+    "agent:main:boot:startup1",
+    "agent:main:sessions",
+    "agent:main:agent:other:main",
+    "agent:main:explicit:sess1",
+    "agent:main:unknown",
   ])(
     "skips reserved or malformed source session key %s without invoking hook",
     async (sessionKey) => {

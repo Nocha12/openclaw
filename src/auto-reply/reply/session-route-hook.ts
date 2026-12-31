@@ -10,7 +10,11 @@ import { getGlobalHookRunnerRegistry } from "../../plugins/hook-runner-global-st
 import { getGlobalHookRunner, getGlobalPluginRegistry } from "../../plugins/hook-runner-global.js";
 import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isUnscopedSessionKeySentinel,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { isExternalHookSession } from "../../security/external-content-source.js";
 import { isAgentHarnessSessionKey } from "../../sessions/agent-harness-session-key.js";
 import {
@@ -33,17 +37,20 @@ import { resolveDispatchConversationBinding } from "./session-conversation-bindi
 const VALID_OVERRIDE_RE = /^agent:[a-z0-9_-]+:[a-z0-9_-]+(?::[a-z0-9_-]+)*$/;
 const MAX_OVERRIDE_REST_LEN = 120;
 const RESERVED_SCOPE_SEGMENT_RE =
-  /(?:^|:)(?:subagent|cron|hook|incognito|acp|acp-bridge|harness|dashboard|internal-session-effects|node|heartbeat|active-memory)(?::|$)/i;
-const RESERVED_OVERRIDE_TAIL_RE = /(?:^|:)(?:boot|global|sessions)(?::|$)/i;
+  /(?:^|:)(?:subagent|cron|hook|incognito|acp|acp-bridge|harness|dashboard|internal-session-effects|node|heartbeat|active-memory|boot|global|sessions)(?::|$)/i;
+const RESERVED_REST_SEGMENT_RE = /(?:^|:)(?:agent|explicit|unknown)(?::|$)/i;
 
-function isReservedSessionRouteKey(sessionKey: string, opts?: { isOverride?: boolean }): boolean {
+function isReservedSessionRouteKey(sessionKey: string): boolean {
   const normalized = sessionKey.trim().toLowerCase();
-  if (!normalized) {
+  if (!normalized || isUnscopedSessionKeySentinel(normalized)) {
+    return true;
+  }
+  const parsed = parseAgentSessionKey(normalized);
+  if (parsed && RESERVED_REST_SEGMENT_RE.test(parsed.rest)) {
     return true;
   }
   return (
     RESERVED_SCOPE_SEGMENT_RE.test(normalized) ||
-    (opts?.isOverride === true && RESERVED_OVERRIDE_TAIL_RE.test(normalized)) ||
     isSubagentSessionKey(normalized) ||
     isCronSessionKey(normalized) ||
     isCronRunSessionKey(normalized) ||
@@ -69,7 +76,7 @@ export function sanitizeSessionRouteOverride(params: {
   if (!candidate || !VALID_OVERRIDE_RE.test(candidate)) {
     return undefined;
   }
-  const normalizedAgentId = params.agentId.trim().toLowerCase();
+  const normalizedAgentId = normalizeAgentId(params.agentId);
   const parsed = parseAgentSessionKey(candidate);
   if (
     !parsed ||
@@ -78,7 +85,7 @@ export function sanitizeSessionRouteOverride(params: {
   ) {
     return undefined;
   }
-  if (isReservedSessionRouteKey(candidate, { isOverride: true })) {
+  if (isReservedSessionRouteKey(candidate)) {
     return undefined;
   }
   if (candidate === params.currentSessionKey.trim().toLowerCase()) {
@@ -133,7 +140,7 @@ export async function maybeApplyBeforeSessionRouteHook(
   const rawSessionKey = typeof ctx.SessionKey === "string" ? ctx.SessionKey.trim() : "";
   if (
     !rawSessionKey ||
-    (rawSessionKey.toLowerCase().startsWith("agent:") && !parseAgentSessionKey(rawSessionKey)) ||
+    !parseAgentSessionKey(rawSessionKey) ||
     isReservedSessionRouteKey(rawSessionKey)
   ) {
     return ctx;

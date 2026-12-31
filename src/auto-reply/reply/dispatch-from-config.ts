@@ -75,7 +75,10 @@ async function dispatchReplyFromConfigWithQueuePolicy(
     opts?.expectedActiveReplyOperation !== undefined ||
     opts?.recordedSessionActivity !== undefined ||
     opts?.userTurnTranscriptRecorder !== undefined ||
-    opts?.sessionPrincipalTurn === true;
+    opts?.sessionPrincipalTurn === true ||
+    opts?.newlyCreatedSessionId !== undefined ||
+    opts?.bindSessionCreation !== undefined ||
+    opts?.replyConversation !== undefined;
   const routedCtx = skipBeforeSessionRoute
     ? inputParams.ctx
     : await maybeApplyBeforeSessionRouteHook(inputParams.ctx, inputParams.cfg);
